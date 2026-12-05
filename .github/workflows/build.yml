@@ -149,6 +149,7 @@ jobs:
     permissions:
       contents: write  # needed to create the release
     steps:
+      - uses: actions/checkout@v4  # for packaging/release-notes.md
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -159,7 +160,8 @@ jobs:
           cd artifacts
           (cd rgb_adder-windows-x64 && zip -r ../rgb_adder-windows-x64.zip .)
           gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" \
-            --title "${{ github.ref_name }}" --generate-notes \
+            --title "${{ github.ref_name }}" \
+            --notes-file ../packaging/release-notes.md --generate-notes \
             rgb_adder-linux-x86_64/rgb_adder-linux-x86_64.AppImage \
             rgb_adder-freebsd-amd64/rgb_adder-freebsd-amd64.tar.gz \
             rgb_adder-macos/rgb_adder-macos.dmg \
