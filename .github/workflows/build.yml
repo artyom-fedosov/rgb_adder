@@ -35,6 +35,10 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1        # run linuxdeploy without FUSE
           QMAKE: /usr/bin/qmake6             # tells the Qt plugin which Qt to bundle
+          # Wayland support, as documented by linuxdeploy-plugin-qt.
+          # "waylandcompositor" also brings the wayland-graphics-integration-client
+          # plugins, without which OpenGL (our fallback) can't work on Wayland.
+          EXTRA_QT_MODULES: waylandcompositor
           EXTRA_PLATFORM_PLUGINS: libqwayland-egl.so;libqwayland-generic.so
           LDAI_OUTPUT: rgb_adder-linux-x86_64.AppImage
           OUTPUT: rgb_adder-linux-x86_64.AppImage
@@ -42,7 +46,17 @@ jobs:
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt --output appimage
+          # 1. Fill AppDir with the app, Qt and plugins.
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt
+          # 2. Check the plugins the app needs at run time are really there.
+          for dir in platforms wayland-shell-integration wayland-graphics-integration-client; do
+            if [ -z "$(ls -A AppDir/usr/plugins/$dir 2>/dev/null)" ]; then
+              echo "::error::Qt plugin folder '$dir' is missing from the AppImage"; exit 1
+            fi
+          done
+          ls AppDir/usr/plugins/*
+          # 3. Pack AppDir into the AppImage.
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
           ls -l rgb_adder-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
