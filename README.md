@@ -1,11 +1,13 @@
 # GPU RGB Adder
 
-A desktop app: open an image, type numbers into the **R**, **G** and **B**
-fields (-255 to +255), and a GPU **compute shader** adds them to every pixel.
-Each channel is clamped to 0..255 and alpha is left alone. The result updates
-as you type and can be saved as PNG/JPEG.
+An app for desktops and Android phones: open an image, choose numbers for
+**R**, **G** and **B** (-255 to +255) with the sliders or fields, and a GPU
+**compute shader** adds them to every pixel. Each channel is clamped to
+0..255 and alpha is left alone. The result updates as you drag and can be
+saved as PNG/JPEG.
 
-The GUI is Qt 6 on every platform. The GPU work uses each platform's native API:
+The user interface is Qt Quick (QML) on every platform: images side by side on
+a wide window, stacked on a phone. The GPU work uses each platform's native API:
 
 | Platform | GPU API | Backend code | Shader |
 |----------|---------|--------------|--------|
@@ -14,9 +16,10 @@ The GUI is Qt 6 on every platform. The GPU work uses each platform's native API:
 | FreeBSD  | Vulkan 1.3, OpenGL 4.3 fallback | same as Linux | same as Linux |
 | macOS    | Metal       | `src/metal/metal_processor.mm`    | `shaders/add_rgb.metal` (compiled at run time) |
 | Windows  | Direct3D 12 | `src/d3d12/d3d12_processor.cpp`   | `shaders/add_rgb.hlsl` (compiled at run time) |
+| Android  | Vulkan 1.3, OpenGL ES 3.1 fallback | same as Linux | same as Linux (the GL shader gets a GL ES `#version` line at run time) |
 
 CMake compiles the backends for the platform. All of them implement the small
-`ImageProcessor` interface in `src/image_processor.h`, so the GUI code is
+`ImageProcessor` interface in `src/image_processor.h`, so the UI code is
 identical everywhere. Shaders are embedded into the executable at build time
 (`cmake/embed_file.cmake`), so the program needs no files next to it.
 
@@ -32,7 +35,8 @@ build of `main` is also under [Actions](https://github.com/artyom-fedosov/rgb_ad
 | Linux x86-64 | `rgb_adder-linux-x86_64.AppImage` | `chmod +x rgb_adder-linux-x86_64.AppImage`, then run it. Needs glibc 2.39+ (e.g. Ubuntu 24.04, Fedora 40, Debian 13 or newer). |
 | macOS 13+ (Apple Silicon and Intel) | `rgb_adder-macos.dmg` | Open the .dmg, drag *rgb_adder* to Applications. See *macOS first start* below. |
 | Windows 10/11 x64 | `rgb_adder-windows-x64.zip` | Unzip, run `rgb_adder.exe`. Nothing to install. |
-| FreeBSD amd64 | `rgb_adder-freebsd-amd64.tar.gz` | `pkg install qt6-base vulkan-loader`, unpack, run `./rgb_adder`. See the README inside. |
+| FreeBSD amd64 | `rgb_adder-freebsd-amd64.tar.gz` | `pkg install qt6-base qt6-declarative vulkan-loader`, unpack, run `./rgb_adder`. See the README inside. |
+| Android 9+ (arm64 phones, x86_64 emulators) | `rgb_adder-android.apk` | See *Android install* below. |
 
 **macOS first start:** the app isn't notarized by Apple, so macOS says
 *"Apple could not verify "rgb_adder" is free of malware"*. Click **Done**, then
@@ -44,10 +48,16 @@ open **System Settings → Privacy & Security**, scroll down and click
 **Windows first start:** SmartScreen may say *"Windows protected your PC"*:
 click **More info → Run anyway**.
 
-To publish a new release: `git tag v1.0.0 && git push origin v1.0.0`.
-The workflow builds all four packages and attaches them to the release.
+**Android install:** copy the APK to the phone and open it; Android asks you
+to allow installing apps from that source (e.g. your file manager). Or with a
+USB cable and developer mode: `adb install rgb_adder-android.apk`. Every CI
+build is signed with a new throwaway key, so to install a newer build,
+uninstall the old one first.
 
-## Which backend is used (Linux, FreeBSD)
+To publish a new release: `git tag v1.0.0 && git push origin v1.0.0`.
+The workflow builds all five packages and attaches them to the release.
+
+## Which backend is used (Linux, FreeBSD, Android)
 
 At startup `createImageProcessor()` (`src/image_processor.cpp`) tries the
 backends in order, Vulkan first, and uses OpenGL when:
@@ -59,12 +69,17 @@ backends in order, Vulkan first, and uses OpenGL when:
 - Vulkan only has a CPU implementation (llvmpipe) but OpenGL reaches a real
   GPU. A CPU backend is used only when nothing better works.
 
-The status bar shows the result, and its tooltip explains the choice (the same
-text is printed to the terminal, lines starting with `[gpu]`). To force a
-backend, e.g. to try the OpenGL path on a machine with working Vulkan:
+On Android the fallback is OpenGL ES 3.1, which almost every phone has;
+Vulkan 1.3 is on newer phones (roughly Android 13+ with a recent GPU driver).
+
+The bottom-right corner of the window shows the result; click/tap it to see
+why (the same text is printed to the terminal, lines starting with `[gpu]`).
+To force a backend, e.g. to try the OpenGL path on a machine with working Vulkan:
 
 ```sh
 RGB_ADDER_BACKEND=opengl ./build/rgb_adder     # or: vulkan
+./build/rgb_adder --backend=opengl             # the same
+RGB_ADDER_GLES=1 RGB_ADDER_BACKEND=opengl ./build/rgb_adder   # the Android code path (OpenGL ES) on a PC
 ```
 
 To leave a backend out of the build: `-DRGB_ADDER_VULKAN=OFF` or
@@ -80,8 +95,10 @@ faster build without those checks.
 ### Linux
 
 ```sh
-# Fedora:        sudo dnf install cmake gcc-c++ qt6-qtbase-devel vulkan-headers glslc vulkan-validation-layers
-# Debian/Ubuntu: sudo apt install cmake g++ qt6-base-dev libqt6opengl6-dev libgl-dev libvulkan-dev glslc vulkan-validationlayers
+# Fedora:        sudo dnf install cmake gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel vulkan-headers glslc vulkan-validation-layers
+# Debian/Ubuntu: sudo apt install cmake g++ qt6-base-dev libqt6opengl6-dev libgl-dev libvulkan-dev glslc vulkan-validationlayers \
+#                  qt6-declarative-dev qt6-declarative-dev-tools qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+#                  qml6-module-qtquick-layouts qml6-module-qtquick-window qml6-module-qtqml-workerscript qml6-module-qt-labs-folderlistmodel
 cmake -S . -B build
 cmake --build build
 ./build/rgb_adder [photo.jpg]
@@ -90,7 +107,7 @@ cmake --build build
 ### FreeBSD
 
 ```sh
-sudo pkg install cmake qt6-base vulkan-headers vulkan-loader shaderc vulkan-validation-layers
+sudo pkg install cmake qt6-base qt6-declarative vulkan-headers vulkan-loader shaderc vulkan-validation-layers
 cmake -S . -B build
 cmake --build build
 ./build/rgb_adder [photo.jpg]
@@ -110,7 +127,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
 cmake --build build
 open build/rgb_adder.app        # or: ./build/rgb_adder.app/Contents/MacOS/rgb_adder photo.jpg
 ```
-To give the `.app` to someone else, bundle Qt into it: `macdeployqt build/rgb_adder.app`.
+To give the `.app` to someone else, bundle Qt into it: `macdeployqt build/rgb_adder.app -qmldir=src/qml`.
 
 ### Windows
 
@@ -121,7 +138,7 @@ In a "Developer PowerShell for VS 2022":
 ```powershell
 cmake -S . -B build -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64
 cmake --build build --config Debug
-C:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe build\Debug\rgb_adder.exe   # copies Qt DLLs next to the .exe
+C:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe --qmldir src\qml build\Debug\rgb_adder.exe   # copies Qt DLLs + QML next to the .exe
 .\build\Debug\rgb_adder.exe
 ```
 Direct3D 12 and its shader compiler come with Windows 10/11; nothing else to
@@ -130,6 +147,25 @@ implementation of D3D12. For the D3D12 debug layer (debug builds), enable
 *Settings → System → Optional features → Graphics Tools*; its messages are
 printed to the console as `[d3d12 debug]`. Without it the app just runs
 without the layer.
+
+### Android
+
+Install Android Studio (for the SDK, and `adb`), then in its SDK Manager the
+NDK 26.1.10909125. With the Qt Online Installer install Qt 6.8 for Android
+(arm64-v8a, plus x86_64 for the emulator) and Qt 6.8 for desktop (its tools
+are used during the build). Then:
+
+```sh
+QT=~/Qt/6.8.3
+$QT/android_arm64_v8a/bin/qt-cmake -S . -B build-android -DQT_HOST_PATH=$QT/gcc_64 \
+    -DANDROID_SDK_ROOT=~/Android/Sdk -DANDROID_NDK_ROOT=~/Android/Sdk/ndk/26.1.10909125
+cmake --build build-android --target apk
+adb install build-android/android-build-rgb_adder/build/outputs/apk/debug/*.apk
+```
+(Or open `CMakeLists.txt` in Qt Creator, choose the Android kit and press Run.)
+Debug builds are signed with the SDK's debug key, so they install directly.
+Messages the app prints (`[gpu]`, `[gl debug]`, QML warnings) are in
+`adb logcat`.
 
 ### Self-test
 
@@ -143,17 +179,28 @@ RGB_ADDER_BACKEND=opengl ./build/rgb_adder_selftest
 ```
 
 CI runs it on every platform. The CI machines have no GPU, so it tests the
-real backends on CPU implementations: Vulkan on Mesa's lavapipe, OpenGL on
-llvmpipe, Direct3D 12 on WARP, and Metal if the macOS runner offers it.
+real backends on CPU implementations: Vulkan on Mesa's lavapipe, OpenGL and
+OpenGL ES on llvmpipe, Direct3D 12 on WARP, Metal on the macOS runner's
+virtual GPU, and on Android Vulkan and OpenGL ES on the emulator's SwiftShader.
 
-### All four at once: GitHub Actions
+The app has the same test built in, which is how it runs on Android
+(`packaging/android-test.sh`), plus a check of the user interface:
+
+```sh
+./build/rgb_adder --selftest --backend=opengl
+QT_QPA_PLATFORM=offscreen ./build/rgb_adder --check-ui               # fails on QML warnings
+QT_QPA_PLATFORM=offscreen ./build/rgb_adder --check-ui --size=400x800 \
+    --offsets=50,0,-50 --screenshot=phone.png photo.jpg              # look at the phone layout
+```
+
+### All five at once: GitHub Actions
 
 `.github/workflows/build.yml` builds, tests (see [Self-test](#self-test)) and
-packages the app on Linux, FreeBSD (in a VM), macOS and Windows on every push
-(see [Download](#download)).
+packages the app on Linux, FreeBSD (in a VM), macOS, Windows and Android (with
+a test run in the Android emulator) on every push (see [Download](#download)).
 The packaging steps there are also the recipe for doing it by hand:
 `linuxdeploy` (AppImage), `macdeployqt` + `codesign` + `hdiutil` (.dmg),
-`windeployqt` (Windows).
+`windeployqt` (Windows), `qt-cmake` + `apksigner` (Android).
 
 ## How the code is split
 
@@ -163,10 +210,12 @@ The packaging steps there are also the recipe for doing it by hand:
 | `src/image_processor.cpp` | Picks the backend at run time (fallback logic). |
 | `src/vulkan/`, `src/opengl/`, `src/metal/`, `src/d3d12/` | One backend each. No Qt in them, except that the OpenGL one uses Qt to create its context. |
 | `src/vulkan/vulkan_loader.*` | Loads `libvulkan` and every Vulkan function at run time. |
-| `shaders/add_rgb*` | The same shader in Vulkan GLSL, OpenGL GLSL, Metal Shading Language and HLSL. |
-| `src/mainwindow.*` | Qt window: buttons, input fields, before/after views. |
-| `src/main.cpp` | Creates the backend (`createImageProcessor()`) and the window. |
-| `src/selftest.cpp` | Command-line self-test of the GPU backends (see [Self-test](#self-test)). |
+| `shaders/add_rgb*` | The same shader in Vulkan GLSL, OpenGL (ES) GLSL, Metal Shading Language and HLSL. |
+| `src/qml/Main.qml` | The user interface: buttons, sliders and fields, before/after images. |
+| `src/app_controller.*` | What the QML window talks to: the values, open/save, status; runs the GPU backend. Also serves the images to QML. |
+| `src/main.cpp` | Command-line options, creates the backend (`createImageProcessor()`) and loads the QML window. |
+| `src/selftest.*` | GPU self-test (see [Self-test](#self-test)), used by `rgb_adder_selftest` and `rgb_adder --selftest`. |
+| `packaging/android-test.sh` | Runs the self-test and UI check in an Android emulator or on a phone. |
 | `cmake/embed_file.cmake` | Turns a shader file into a C++ byte array. |
 
 ## Vulkan vs Direct3D 12 vs Metal vs OpenGL
@@ -188,7 +237,7 @@ almost one to one; Metal and OpenGL do much more for you:
 | Ordering / sync | **you**: barriers + image layouts | **you**: resource-state barriers | automatic | automatic, except `glMemoryBarrier` after image stores |
 | Wait for the GPU | fence | fence + Windows event | `waitUntilCompleted` | `glGetTexImage` blocks |
 | Validation | validation layer | debug layer | Metal API validation (Xcode) | debug context |
-| Lines of backend code | ~530 + ~170 loader | ~510 | ~175 | ~270 |
+| Lines of backend code | ~530 + ~170 loader | ~510 | ~175 | ~375 (GL and GL ES) |
 
 Explicit APIs make you state everything, so the driver has less guessing to
 do. Metal and OpenGL track resource usage themselves and insert the waits.
@@ -244,7 +293,7 @@ VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true ./build/rgb_adder
 - **Bounds check in the shader**: workgroups are 16×16, so a 333-pixel-wide
   image launches 336 threads per row; the extra 3 return early.
 - **Timestamp queries**: `vkCmdWriteTimestamp2` before and after the dispatch
-  measures shader-only time ("shader: … ms" in the status bar), separate from
+  measures shader-only time ("shader … ms" in the status line), separate from
   the copies and the CPU side ("total").
 - **Device choice**: real GPUs are preferred over CPU implementations such as
   Mesa's **llvmpipe**. If llvmpipe is the only Vulkan device, timings are CPU

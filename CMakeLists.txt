@@ -13,25 +13,42 @@ if(NOT isMultiConfig AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Gui)
+find_package(Qt6 REQUIRED COMPONENTS Gui Qml Quick)
 
 # ---------------------------------------------------------------------------
 # Pick the GPU backends for this platform
 # ---------------------------------------------------------------------------
-# Linux/FreeBSD get two: Vulkan, and OpenGL as the run-time fallback. The
-# choice between them happens at run time in src/image_processor.cpp.
+# Linux, FreeBSD and Android get two: Vulkan, and OpenGL (OpenGL ES on
+# Android) as the run-time fallback. The choice between them happens at run
+# time in src/image_processor.cpp.
 if(APPLE)
     set(GPU_BACKENDS Metal)
 elseif(WIN32)
     set(GPU_BACKENDS D3D12)
-elseif(UNIX)  # Linux, FreeBSD and other Unix-like systems
+elseif(UNIX)  # Linux, FreeBSD, Android and other Unix-like systems
     option(RGB_ADDER_VULKAN "Build the Vulkan backend" ON)
     option(RGB_ADDER_OPENGL "Build the OpenGL fallback backend" ON)
     set(GPU_BACKENDS "")
     if(RGB_ADDER_VULKAN)
         # Only the headers and glslc are needed: libvulkan is loaded at run time.
-        find_package(Vulkan COMPONENTS glslc)
-        if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
+        if(ANDROID)
+            # The Android NDK has the Vulkan headers in its sysroot (found
+            # automatically) and glslc in shader-tools/<host>/.
+            file(GLOB _ndk_shader_tools "${ANDROID_NDK}/shader-tools/*")
+            find_program(GLSLC_EXECUTABLE glslc HINTS ${_ndk_shader_tools} NO_CMAKE_FIND_ROOT_PATH)
+            if(GLSLC_EXECUTABLE)
+                add_library(vulkan_headers INTERFACE)  # nothing to add: sysroot
+                set(VULKAN_HEADERS vulkan_headers)
+                set(GLSLC ${GLSLC_EXECUTABLE})
+            endif()
+        else()
+            find_package(Vulkan COMPONENTS glslc)
+            if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
+                set(VULKAN_HEADERS Vulkan::Headers)
+                set(GLSLC Vulkan::glslc)
+            endif()
+        endif()
+        if(GLSLC)
             list(APPEND GPU_BACKENDS Vulkan)
         else()
             message(WARNING "Vulkan headers or glslc not found: building without the Vulkan backend")
@@ -64,7 +81,9 @@ endfunction()
 # and the command-line self-test.
 set(SOURCES
     src/image_processor.cpp
-    src/image_processor.h)
+    src/image_processor.h
+    src/selftest.cpp
+    src/selftest.h)
 set(LIBS Qt6::Gui)
 set(DEFINES "")
 
@@ -74,7 +93,7 @@ if("Vulkan" IN_LIST GPU_BACKENDS)
     add_custom_command(
         OUTPUT  ${SPV}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_DIR}
-        COMMAND Vulkan::glslc ${CMAKE_CURRENT_SOURCE_DIR}/shaders/add_rgb.comp -o ${SPV}
+        COMMAND ${GLSLC} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/add_rgb.comp -o ${SPV}
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/add_rgb.comp
         COMMENT "Compiling add_rgb.comp -> SPIR-V")
     embed_file(${SPV} ${GENERATED_DIR}/add_rgb_spv.h add_rgb_spv)
@@ -86,7 +105,7 @@ if("Vulkan" IN_LIST GPU_BACKENDS)
         ${GENERATED_DIR}/add_rgb_spv.h)
     # Vulkan::Headers, not Vulkan::Vulkan: we don't link libvulkan, we dlopen
     # it (src/vulkan/vulkan_loader.cpp), so the app starts without it.
-    list(APPEND LIBS Vulkan::Headers ${CMAKE_DL_LIBS})
+    list(APPEND LIBS ${VULKAN_HEADERS} ${CMAKE_DL_LIBS})
     list(APPEND DEFINES RGB_ADDER_HAVE_VULKAN VK_NO_PROTOTYPES)
 endif()
 
@@ -139,26 +158,41 @@ target_link_libraries(gpu_backends PUBLIC ${LIBS})
 target_compile_definitions(gpu_backends PRIVATE ${DEFINES})
 target_compile_options(gpu_backends PRIVATE ${WARNING_FLAGS})
 
-# The app. WIN32 = GUI app without a console window on Windows;
+# The app. qt_add_executable: on Android it builds the shared library that
+# goes into the APK. WIN32 = GUI app without a console window on Windows;
 # MACOSX_BUNDLE = build a proper .app bundle on macOS.
-add_executable(rgb_adder WIN32 MACOSX_BUNDLE
-    src/main.cpp
-    src/mainwindow.cpp
-    src/mainwindow.h)
-target_link_libraries(rgb_adder PRIVATE gpu_backends Qt6::Widgets)
+qt_add_executable(rgb_adder WIN32 MACOSX_BUNDLE src/main.cpp)
+# The QML user interface and the C++ class it talks to form a QML module,
+# compiled into the executable (resource path qrc:/qt/qml/RgbAdder/).
+set_source_files_properties(src/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
+qt_add_qml_module(rgb_adder
+    URI RgbAdder
+    VERSION 1.0
+    RESOURCE_PREFIX /qt/qml
+    QML_FILES src/qml/Main.qml
+    SOURCES src/app_controller.cpp src/app_controller.h)
+target_link_libraries(rgb_adder PRIVATE gpu_backends Qt6::Qml Qt6::Quick)
 target_compile_options(rgb_adder PRIVATE ${WARNING_FLAGS})
 set_target_properties(rgb_adder PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER org.example.rgb_adder
-    MACOSX_BUNDLE_BUNDLE_NAME "RGB Adder")
+    MACOSX_BUNDLE_BUNDLE_NAME "RGB Adder"
+    # Android (Qt 6.8+)
+    QT_ANDROID_PACKAGE_NAME org.example.rgb_adder
+    QT_ANDROID_APP_NAME "GPU RGB Adder"
+    QT_ANDROID_VERSION_NAME 0.2.0
+    QT_ANDROID_VERSION_CODE 2)
 
 # Command-line self-test: runs the shader through the chosen backend and
 # compares every byte with the CPU. Run it with `ctest` or directly.
-add_executable(rgb_adder_selftest src/selftest.cpp)
-target_link_libraries(rgb_adder_selftest PRIVATE gpu_backends Qt6::Gui)
-target_compile_options(rgb_adder_selftest PRIVATE ${WARNING_FLAGS})
-enable_testing()
-add_test(NAME gpu_selftest COMMAND rgb_adder_selftest)
-set_tests_properties(gpu_selftest PROPERTIES SKIP_RETURN_CODE 77)
+# (Not on Android: there, `rgb_adder --selftest` does the same inside the app.)
+if(NOT ANDROID)
+    add_executable(rgb_adder_selftest src/selftest_main.cpp)
+    target_link_libraries(rgb_adder_selftest PRIVATE gpu_backends Qt6::Gui)
+    target_compile_options(rgb_adder_selftest PRIVATE ${WARNING_FLAGS})
+    enable_testing()
+    add_test(NAME gpu_selftest COMMAND rgb_adder_selftest)
+    set_tests_properties(gpu_selftest PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # ---------------------------------------------------------------------------
 # Installation (used by the packaging steps in .github/workflows/build.yml)
@@ -167,7 +201,7 @@ include(GNUInstallDirs)
 install(TARGETS rgb_adder
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     BUNDLE  DESTINATION .)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
     # Desktop menu entry + icon (Linux/FreeBSD desktops, and the AppImage).
     install(FILES packaging/rgb_adder.desktop
             DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

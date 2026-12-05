@@ -1,4 +1,4 @@
-# Builds and packages the app on all four platforms.
+# Builds, tests and packages the app on Linux, FreeBSD, macOS, Windows and Android.
 #
 # Every run uploads a ready-to-run package per platform as a workflow
 # artifact (Actions tab -> run -> "Artifacts"; needs a GitHub login, kept 90 days).
@@ -22,6 +22,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build qt6-base-dev qt6-wayland \
             libqt6opengl6-dev libgl-dev libvulkan-dev glslc qmake6 \
+            qt6-declarative-dev qt6-declarative-dev-tools \
+            qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window \
+            qml6-module-qtquick-shapes qml6-module-qt-labs-folderlistmodel \
             mesa-vulkan-drivers libgl1-mesa-dri xvfb  # CPU Vulkan/OpenGL + virtual X server for tests
       - name: Build
         run: |
@@ -33,6 +38,13 @@ jobs:
         run: |
           RGB_ADDER_BACKEND=vulkan QT_QPA_PLATFORM=offscreen ./build/rgb_adder_selftest
           RGB_ADDER_BACKEND=opengl xvfb-run -a env QT_QPA_PLATFORM=xcb ./build/rgb_adder_selftest
+          RGB_ADDER_GLES=1 RGB_ADDER_BACKEND=opengl xvfb-run -a env QT_QPA_PLATFORM=xcb ./build/rgb_adder_selftest
+      - name: Test the user interface
+        # Loads the QML window without a screen; fails on any QML warning.
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: ./build/rgb_adder --check-ui
       - name: Package AppImage
         # linuxdeploy copies the Qt libraries and plugins the app uses into
         # AppDir and turns it into one executable file. System libraries that
@@ -46,12 +58,14 @@ jobs:
           # plugins, without which OpenGL (our fallback) can't work on Wayland.
           EXTRA_QT_MODULES: waylandcompositor
           EXTRA_PLATFORM_PLUGINS: libqwayland-egl.so;libqwayland-generic.so
+          QML_SOURCES_PATHS: ${{ github.workspace }}/src/qml  # scanned for QML imports to bundle
           LDAI_OUTPUT: rgb_adder-linux-x86_64.AppImage
           OUTPUT: rgb_adder-linux-x86_64.AppImage
         run: |
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
+          export PATH="$PATH:/usr/lib/qt6/libexec"  # qmlimportscanner lives there on Ubuntu
           # 1. Fill AppDir with the app, Qt and plugins.
           ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt
           # 2. Check the plugins the app needs at run time are really there.
@@ -60,10 +74,19 @@ jobs:
               echo "::error::Qt plugin folder '$dir' is missing from the AppImage"; exit 1
             fi
           done
-          ls AppDir/usr/plugins/*
+          if [ ! -d AppDir/usr/qml/QtQuick/Controls ]; then
+            echo "::error::QML modules are missing from the AppImage"; exit 1
+          fi
+          ls AppDir/usr/plugins/* AppDir/usr/qml
           # 3. Pack AppDir into the AppImage.
           ./linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
           ls -l rgb_adder-linux-x86_64.AppImage
+      - name: Test the AppImage's user interface
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: ./rgb_adder-linux-x86_64.AppImage --check-ui
       - uses: actions/upload-artifact@v4
         with:
           name: rgb_adder-linux-x86_64
@@ -76,10 +99,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: vmactions/freebsd-vm@v1
         with:
-          prepare: pkg install -y cmake ninja qt6-base vulkan-headers vulkan-loader shaderc
+          prepare: pkg install -y cmake ninja qt6-base qt6-declarative vulkan-headers vulkan-loader shaderc
           run: |
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
             cmake --build build
+            QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ./build/rgb_adder --check-ui
             dir=rgb_adder-freebsd$(uname -r | cut -d. -f1)-amd64
             mkdir -p "$dir"
             cp build/rgb_adder packaging/README-freebsd.txt "$dir"/
@@ -115,13 +139,18 @@ jobs:
           exit $code
       - name: Package .dmg
         run: |
-          # Copy the Qt frameworks and plugins into rgb_adder.app.
-          "$QT_ROOT_DIR/bin/macdeployqt" build/rgb_adder.app
+          # Copy the Qt frameworks, plugins and QML modules into rgb_adder.app.
+          "$QT_ROOT_DIR/bin/macdeployqt" build/rgb_adder.app -qmldir=src/qml
           # macdeployqt rewrote the binaries, so sign again. Ad-hoc signing
           # ("-") is free; Apple Silicon refuses to run unsigned code at all.
           codesign --force --deep --sign - build/rgb_adder.app
           hdiutil create -volname "GPU RGB Adder" -srcfolder build/rgb_adder.app \
             -ov -format UDZO rgb_adder-macos.dmg
+      - name: Test the packaged app's user interface
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: build/rgb_adder.app/Contents/MacOS/rgb_adder --check-ui
       - uses: actions/upload-artifact@v4
         with:
           name: rgb_adder-macos
@@ -150,21 +179,102 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/Release/rgb_adder.exe dist/
-          # Copy the Qt DLLs and plugins the .exe needs.
-          windeployqt --release --no-translations dist/rgb_adder.exe
+          # Copy the Qt DLLs, plugins and QML modules the .exe needs.
+          windeployqt --release --no-translations --qmldir src/qml dist/rgb_adder.exe
           # Qt and the app need the Visual C++ runtime. Ship its DLLs next to
           # the .exe ("app-local" deployment) so users don't have to install it.
           Copy-Item C:/Windows/System32/msvcp140*.dll, C:/Windows/System32/vcruntime140*.dll dist/
           Get-ChildItem dist
+      - name: Test the packaged app's user interface
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          # A GUI .exe: start it and wait, collecting its output in files.
+          $p = Start-Process dist/rgb_adder.exe -ArgumentList '--check-ui' -Wait -PassThru `
+                 -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt, err.txt
+          exit $p.ExitCode
       - uses: actions/upload-artifact@v4
         with:
           name: rgb_adder-windows-x64
           path: dist/
           if-no-files-found: error
 
+  android:  # Vulkan + OpenGL ES fallback -> .apk (arm64 phones; x86_64 for emulators)
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 26.1.10909125  # the NDK Qt 6.8 is tested with
+    steps:
+      - uses: actions/checkout@v4
+      # Qt for Android, for two CPU types, plus desktop Qt for the build tools.
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          host: linux
+          target: android
+          arch: android_arm64_v8a
+          autodesktop: true
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          host: linux
+          target: android
+          arch: android_x86_64
+      - name: Install the Android NDK
+        run: yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+      - name: Build
+        run: |
+          QT=$(ls -d "$RUNNER_WORKSPACE"/Qt/6.8.*)
+          "$QT/android_arm64_v8a/bin/qt-cmake" -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DQT_ANDROID_ABIS="arm64-v8a;x86_64" -DQT_HOST_PATH="$QT/gcc_64" \
+            -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          cmake --build build --parallel --target apk
+      - name: Sign the APK
+        # Android only installs signed apps. This key is made fresh for every
+        # build, so to install a newer build, uninstall the old one first.
+        run: |
+          unsigned=$(find build -name "*-release-unsigned.apk" | head -n 1)
+          echo "Unsigned APK: $unsigned"
+          tools=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          keytool -genkeypair -keystore ci.jks -storepass android -keypass android \
+            -alias rgb_adder -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=rgb_adder CI"
+          "$tools/zipalign" -p -f 4 "$unsigned" aligned.apk
+          "$tools/apksigner" sign --ks ci.jks --ks-pass pass:android --out rgb_adder-android.apk aligned.apk
+          "$tools/apksigner" verify rgb_adder-android.apk
+          unzip -l rgb_adder-android.apk | grep "lib/.*librgb_adder"
+      - name: Enable KVM (hardware acceleration for the emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test in the Android emulator
+        # The emulator's GPU is SwiftShader, a CPU implementation of OpenGL ES
+        # and Vulkan, so the real shaders run.
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: bash packaging/android-test.sh rgb_adder-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgb_adder-android
+          path: rgb_adder-android.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-screenshot
+          path: android-screenshot.png
+          if-no-files-found: ignore
+
   release:  # only for tags like v1.0.0
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, freebsd, macos, windows]
+    needs: [linux, freebsd, macos, windows, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write  # needed to create the release
@@ -185,4 +295,5 @@ jobs:
             rgb_adder-linux-x86_64/rgb_adder-linux-x86_64.AppImage \
             rgb_adder-freebsd-amd64/rgb_adder-freebsd-amd64.tar.gz \
             rgb_adder-macos/rgb_adder-macos.dmg \
-            rgb_adder-windows-x64.zip
+            rgb_adder-windows-x64.zip \
+            rgb_adder-android/rgb_adder-android.apk

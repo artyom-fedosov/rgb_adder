@@ -1,41 +1,137 @@
 // GPU RGB Adder
 //
-// Open an image, type numbers into the R, G and B fields, and a GPU compute
-// shader adds them to every pixel (clamped to 0..255).
+// Open an image, choose numbers for R, G and B, and a GPU compute shader adds
+// them to every pixel (clamped to 0..255).
 //
-//   Qt (mainwindow.cpp)    -> window, file dialogs, input fields, display
-//   ImageProcessor backend -> uploads the image to the GPU and runs the shader:
+//   Qt Quick (qml/Main.qml) -> window, file dialogs, sliders, display
+//   AppController           -> connects the QML window to the GPU backend
+//   ImageProcessor backend  -> uploads the image to the GPU and runs the shader:
 //       Linux, FreeBSD: src/vulkan/  + shaders/add_rgb.comp  (GLSL -> SPIR-V)
 //                       or src/opengl/ + shaders/add_rgb_gl.comp (fallback)
+//       Android:        the same two (OpenGL ES 3.1 as the fallback)
 //       macOS:          src/metal/   + shaders/add_rgb.metal (Metal Shading Language)
 //       Windows:        src/d3d12/   + shaders/add_rgb.hlsl  (HLSL)
 //
-// Usage: rgb_adder [image]
-// Set RGB_ADDER_BACKEND=vulkan|opengl|metal|d3d12 to force a backend.
+// Usage: rgb_adder [options] [image]
+//   --backend=NAME   use this GPU backend (vulkan, opengl, metal, d3d12); the
+//                    same as setting RGB_ADDER_BACKEND=NAME
+//   --selftest       run the GPU self-test instead of the UI (see selftest.h);
+//                    used on Android, where it must run inside the app
+//   --check-ui       load the UI, fail on any QML warning, quit after a moment
+//   --screenshot=F   with --check-ui: save the window as image file F
+//   --offsets=R,G,B  start with these values, e.g. --offsets=50,0,-50
+//   --size=WxH       window size (e.g. 400x800 to try the phone layout)
 
-#include <QApplication>
-#include <QMessageBox>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQuickWindow>
+#include <QTimer>
+#include <QUrl>
 
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 
+#include "app_controller.h"
 #include "image_processor.h"
-#include "mainwindow.h"
+#include "selftest.h"
+
+namespace {
+
+// Print one line of --selftest / --check-ui output where the user (or CI)
+// can see it: stdout on desktops, logcat on Android (where stdout goes
+// nowhere), with a prefix that packaging/android-test.sh looks for.
+void printLine(const std::string& line) {
+#ifdef Q_OS_ANDROID
+    qInfo().noquote() << "RGBTEST" << QString::fromStdString(line);
+#else
+    std::printf("%s\n", line.c_str());
+    std::fflush(stdout);
+#endif
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
+    QGuiApplication::setApplicationName("rgb_adder");
+    QGuiApplication::setApplicationDisplayName("GPU RGB Adder");
 
+    QCommandLineParser parser;
+    parser.addHelpOption();
+    QCommandLineOption backendOpt("backend", "GPU backend to use.", "name");
+    QCommandLineOption selftestOpt("selftest", "Run the GPU self-test.");
+    QCommandLineOption checkUiOpt("check-ui", "Load the UI and quit; fail on QML warnings.");
+    QCommandLineOption screenshotOpt("screenshot", "Save the window to a file (with --check-ui).", "file");
+    QCommandLineOption offsetsOpt("offsets", "Values to add, e.g. 50,0,-50.", "R,G,B");
+    QCommandLineOption sizeOpt("size", "Window size, e.g. 400x800.", "WxH");
+    parser.addOptions({backendOpt, selftestOpt, checkUiOpt, screenshotOpt, offsetsOpt, sizeOpt});
+    parser.addPositionalArgument("image", "Image to open.");
+    parser.process(app);
+
+    if (parser.isSet(backendOpt))
+        qputenv("RGB_ADDER_BACKEND", parser.value(backendOpt).toUtf8());
+
+    if (parser.isSet(selftestOpt)) {
+        const int code = runSelfTest(printLine);
+        printLine("exit code " + std::to_string(code));
+        return code;
+    }
+
+    // Pick the GPU backend. If none works, the UI shows why.
     std::unique_ptr<ImageProcessor> gpu;
     std::string gpuLog;
+    QString gpuError;
     try {
         gpu = createImageProcessor(&gpuLog);
     } catch (const std::exception& e) {
-        QMessageBox::critical(nullptr, "GPU initialization failed", e.what());
-        return 1;
+        gpuError = QString::fromUtf8(e.what());
     }
+    AppController controller(std::move(gpu), QString::fromStdString(gpuLog), gpuError);
 
-    MainWindow window(std::move(gpu), QString::fromStdString(gpuLog));
-    window.show();
-    if (argc > 1) window.openFile(QString::fromLocal8Bit(argv[1]));
+    QQmlApplicationEngine engine;
+    int qmlWarnings = 0;
+    QObject::connect(&engine, &QQmlApplicationEngine::warnings, [&](const QList<QQmlError>& list) {
+        for (const QQmlError& e : list)
+            std::fprintf(stderr, "QML warning: %s\n", e.toString().toUtf8().constData());
+        qmlWarnings += int(list.size());
+    });
+    engine.addImageProvider("rgb", new ImageProvider(&controller));  // engine takes ownership
+    engine.addImportPath("qrc:/qt/qml");  // where qt_add_qml_module puts our module
+    engine.setInitialProperties({{"controller", QVariant::fromValue(&controller)}});
+    engine.load(QUrl("qrc:/qt/qml/RgbAdder/Main.qml"));
+    if (engine.rootObjects().isEmpty()) return 1;
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+
+    if (parser.isSet(sizeOpt) && window) {
+        const QStringList wh = parser.value(sizeOpt).split('x');
+        if (wh.size() == 2) window->resize(wh[0].toInt(), wh[1].toInt());
+    }
+    if (parser.isSet(offsetsOpt)) {
+        const QStringList rgb = parser.value(offsetsOpt).split(',');
+        if (rgb.size() == 3) {
+            controller.setAddR(rgb[0].toInt());
+            controller.setAddG(rgb[1].toInt());
+            controller.setAddB(rgb[2].toInt());
+        }
+    }
+    if (!parser.positionalArguments().isEmpty())
+        controller.openFile(QUrl::fromUserInput(parser.positionalArguments().first(),
+                                                QDir::currentPath(), QUrl::AssumeLocalFile));
+
+    if (parser.isSet(checkUiOpt)) {
+        // Give the window time to lay out and render, then check and quit.
+        QTimer::singleShot(1500, &app, [&] {
+            if (window && parser.isSet(screenshotOpt))
+                window->grabWindow().save(parser.value(screenshotOpt));
+            const int code = qmlWarnings == 0 ? 0 : 1;
+            printLine("check-ui: " + controller.gpuInfo().toStdString() + ", " +
+                      std::to_string(qmlWarnings) + " QML warning(s)");
+            printLine("exit code " + std::to_string(code));
+            app.exit(code);
+        });
+    }
     return app.exec();
 }

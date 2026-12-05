@@ -1,36 +1,35 @@
-// rgb_adder_selftest: checks the GPU backend without the GUI.
-//
-// Creates the backend the app would use (RGB_ADDER_BACKEND works here too),
-// runs the compute shader on generated images of several sizes with several
-// offsets, and compares every byte with a plain CPU calculation.
-// CI runs this on every platform.
-//
-// Exit codes: 0 = all results correct, 1 = wrong results or a GPU error,
-//             77 = no usable GPU backend on this machine (test skipped).
-
-#include <QGuiApplication>
+#include "selftest.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <memory>
 #include <random>
 #include <vector>
 
 #include "image_processor.h"
 
-int main(int argc, char** argv) {
-    // The OpenGL backend needs a QGuiApplication to create its context.
-    QGuiApplication app(argc, argv);
-
+int runSelfTest(const std::function<void(const std::string&)>& print) {
     std::unique_ptr<ImageProcessor> gpu;
+    std::string log;
     try {
-        gpu = createImageProcessor();
+        gpu = createImageProcessor(&log);
     } catch (const std::exception& e) {
-        std::printf("SKIP: %s\n", e.what());
-        return 77;
+        print(std::string("SKIP: ") + e.what());
+        return kSelfTestSkipped;
     }
-    std::printf("Backend: %s on %s%s\n", gpu->apiName().c_str(), gpu->deviceName().c_str(),
-                gpu->runsOnCpu() ? " (CPU)" : "");
+#ifdef __ANDROID__
+    // Android shows no stderr, where createImageProcessor() reports what it
+    // tried; show it here instead.
+    for (size_t start = 0, end; start < log.size(); start = end + 1) {
+        end = log.find('\n', start);
+        if (end == std::string::npos) end = log.size();
+        if (end > start) print("[gpu] " + log.substr(start, end - start));
+    }
+#endif
+    print("Backend: " + gpu->apiName() + " on " + gpu->deviceName() +
+          (gpu->runsOnCpu() ? " (CPU)" : ""));
 
     // 1x1 and odd sizes test the shader's bounds check and the row padding
     // some APIs use for copies (e.g. D3D12 rows are padded to 256 bytes).
@@ -39,6 +38,7 @@ int main(int argc, char** argv) {
 
     std::mt19937 rng(12345);
     int failures = 0;
+    char line[160];
     try {
         for (const auto& size : sizes) {
             const size_t bytes = size_t(size.w) * size.h * 4;
@@ -53,19 +53,21 @@ int main(int argc, char** argv) {
                 size_t wrong = 0;
                 for (size_t i = 0; i < bytes; ++i)
                     if (out[i] != std::clamp(int(in[i]) + add[i % 4], 0, 255)) ++wrong;
-                std::printf("  %4ux%-4u  +(%4d,%4d,%4d)  %s", size.w, size.h, o.r, o.g, o.b,
-                            wrong ? "FAIL" : "ok");
-                if (wrong) std::printf(" (%zu of %zu bytes wrong)", wrong, bytes);
-                if (ms >= 0) std::printf("  shader %.3f ms", ms);
-                std::printf("\n");
+                int n = std::snprintf(line, sizeof(line), "  %4ux%-4u  +(%4d,%4d,%4d)  %s",
+                                      size.w, size.h, o.r, o.g, o.b, wrong ? "FAIL" : "ok");
+                if (wrong)
+                    n += std::snprintf(line + n, sizeof(line) - size_t(n),
+                                       " (%zu of %zu bytes wrong)", wrong, bytes);
+                if (ms >= 0) std::snprintf(line + n, sizeof(line) - size_t(n), "  shader %.3f ms", ms);
+                print(line);
                 if (wrong) ++failures;
             }
         }
     } catch (const std::exception& e) {
-        std::printf("ERROR: %s\n", e.what());
+        print(std::string("ERROR: ") + e.what());
         return 1;
     }
 
-    std::printf(failures ? "FAILED: %d case(s)\n" : "ALL OK\n", failures);
+    print(failures ? "FAILED: " + std::to_string(failures) + " case(s)" : std::string("ALL OK"));
     return failures ? 1 : 0;
 }

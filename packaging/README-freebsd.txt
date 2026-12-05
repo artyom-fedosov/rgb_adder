@@ -2,7 +2,7 @@ GPU RGB Adder for FreeBSD (amd64)
 
 1. Install the run-time dependencies:
 
-       pkg install qt6-base vulkan-loader
+       pkg install qt6-base qt6-declarative vulkan-loader
 
    (vulkan-loader is optional: without it the app uses OpenGL.)
 

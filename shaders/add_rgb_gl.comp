@@ -1,9 +1,12 @@
-#version 430
-// OpenGL version of add_rgb.comp (the Vulkan/Linux fallback, OpenGL 4.3+).
+// OpenGL version of add_rgb.comp: the fallback on Linux/FreeBSD (OpenGL 4.3)
+// and Android (OpenGL ES 3.1).
 // Adds (R, G, B) offsets to every pixel, clamping each channel to 0..255.
 //
+// No #version line: src/opengl/opengl_processor.cpp puts one in front at run
+// time, "#version 430 core" for desktop OpenGL or "#version 310 es" (plus
+// precision statements) for OpenGL ES. Compute shaders arrived in those versions.
+//
 // Differences from the Vulkan GLSL:
-//   #version 430 (compute shaders arrived in OpenGL 4.3) instead of 450
 //   binding = image unit set with glBindImageTexture() (no descriptor sets)
 //   a plain uniform set with glUniform4i() instead of a push constant
 

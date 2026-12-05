@@ -1,17 +1,22 @@
-// OpenGL 4.3 backend: the fallback on Linux and FreeBSD when Vulkan isn't
-// usable (no Vulkan driver, a GPU older than Vulkan 1.3, or Vulkan only
-// available as a CPU implementation while OpenGL reaches the real GPU).
+// OpenGL backend, in two flavors from one code path:
+//   - desktop OpenGL 4.3: the fallback on Linux and FreeBSD when Vulkan isn't
+//     usable (no Vulkan driver, a GPU older than Vulkan 1.3, or Vulkan only
+//     available as a CPU implementation while OpenGL reaches the real GPU);
+//   - OpenGL ES 3.1: the fallback on Android, where phones have OpenGL ES
+//     instead of desktop OpenGL.
+// Both versions added compute shaders, and the calls used here exist in both.
 //
 // OpenGL needs a "context" before any GL call works, and creating one is
 // platform-specific (EGL, GLX...). Qt does that part: QOpenGLContext +
 // QOffscreenSurface (an invisible surface, since we never draw to a window).
-// Qt also loads the GL function pointers (QOpenGLFunctions_4_3_Core). All the
-// GPU work below is plain OpenGL.
+// Qt also loads the GL function pointers (QOpenGLExtraFunctions = the
+// functions of OpenGL ES 3.x, which desktop GL 4.3 has too). All the GPU work
+// below is plain OpenGL.
 //
 //   Vulkan                                   OpenGL
 //   instance + device + queue                one context, made "current" on this thread
 //   VkImage + memory + view                  glTexStorage2D (driver manages memory)
-//   staging buffer + copy + barriers         glTexSubImage2D / glGetTexImage
+//   staging buffer + copy + barriers         glTexSubImage2D / glReadPixels
 //   pipeline + layouts                       program (glCreateProgram / glLinkProgram)
 //   descriptor sets                          glBindImageTexture (image units)
 //   push constants                           glUniform4i
@@ -22,18 +27,34 @@
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLDebugLogger>
-#include <QOpenGLFunctions_4_3_Core>
-#include <QOpenGLVersionFunctionsFactory>
+#include <QOpenGLExtraFunctions>
 #include <QSurfaceFormat>
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "../image_processor.h"
 #include "add_rgb_gl.h"  // generated: GLSL source of shaders/add_rgb_gl.comp
+
+// Timer-query constants: core in desktop GL, an extension in GL ES
+// (GL_EXT_disjoint_timer_query) with the same values.
+#ifndef GL_TIMESTAMP
+#define GL_TIMESTAMP 0x8E28
+#endif
+#ifndef GL_QUERY_COUNTER_BITS
+#define GL_QUERY_COUNTER_BITS 0x8864
+#endif
+#ifndef GL_QUERY_RESULT
+#define GL_QUERY_RESULT 0x8866
+#endif
+#ifndef GL_GPU_DISJOINT_EXT
+#define GL_GPU_DISJOINT_EXT 0x8FBB
+#endif
 
 namespace {
 
@@ -45,14 +66,30 @@ constexpr bool kDebugContext = false;
 constexpr bool kDebugContext = true;
 #endif
 
+// Timestamp functions are not in QOpenGLExtraFunctions (GL ES 3.x core has
+// none), so they are looked up by name.
+using QueryCounterFn = void (QOPENGLF_APIENTRYP)(GLuint id, GLenum target);
+using GetQueryObjectui64vFn = void (QOPENGLF_APIENTRYP)(GLuint id, GLenum pname, quint64* params);
+using GetQueryivFn = void (QOPENGLF_APIENTRYP)(GLenum target, GLenum pname, GLint* params);
+
 class OpenGLImageProcessor final : public ImageProcessor {
 public:
     OpenGLImageProcessor() {
-        // 1. Ask for an OpenGL 4.3 core profile context (compute shaders are 4.3+).
+        // 1. Ask for a context that can run compute shaders: OpenGL 4.3 core
+        //    profile, or OpenGL ES 3.1 where Qt uses GL ES (Android).
+        //    RGB_ADDER_GLES=1 asks for GL ES on desktops too (Mesa has it),
+        //    to test the Android code path on a PC.
+        es_ = QOpenGLContext::openGLModuleType() == QOpenGLContext::LibGLES ||
+              qEnvironmentVariableIntValue("RGB_ADDER_GLES") != 0;
         QSurfaceFormat format;
-        format.setRenderableType(QSurfaceFormat::OpenGL);
-        format.setVersion(4, 3);
-        format.setProfile(QSurfaceFormat::CoreProfile);
+        if (es_) {
+            format.setRenderableType(QSurfaceFormat::OpenGLES);
+            format.setVersion(3, 1);
+        } else {
+            format.setRenderableType(QSurfaceFormat::OpenGL);
+            format.setVersion(4, 3);
+            format.setProfile(QSurfaceFormat::CoreProfile);
+        }
         if (kDebugContext) format.setOption(QSurfaceFormat::DebugContext);
 
         context_ = std::make_unique<QOpenGLContext>();
@@ -60,9 +97,12 @@ public:
         if (!context_->create()) throw std::runtime_error("Could not create an OpenGL context");
         // The driver may return a lower version than requested: check.
         const QSurfaceFormat got = context_->format();
-        if (context_->isOpenGLES() || got.version() < qMakePair(4, 3))
-            throw std::runtime_error("OpenGL 4.3 is required, the driver offers " +
-                                     std::string(context_->isOpenGLES() ? "OpenGL ES " : "OpenGL ") +
+        es_ = context_->isOpenGLES();
+        const auto needed = es_ ? qMakePair(3, 1) : qMakePair(4, 3);
+        if (got.version() < needed)
+            throw std::runtime_error(std::string(es_ ? "OpenGL ES 3.1" : "OpenGL 4.3") +
+                                     " is required, the driver offers " +
+                                     (es_ ? "OpenGL ES " : "OpenGL ") +
                                      std::to_string(got.majorVersion()) + "." +
                                      std::to_string(got.minorVersion()));
 
@@ -73,15 +113,14 @@ public:
         if (!surface_->isValid()) throw std::runtime_error("Could not create an offscreen surface");
         makeCurrent();
 
-        // 3. Load the GL 4.3 function pointers.
-        gl_ = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_4_3_Core>(context_.get());
-        if (!gl_ || !gl_->initializeOpenGLFunctions())
-            throw std::runtime_error("Could not load OpenGL 4.3 functions");
+        // 3. The function pointers (owned by the context).
+        gl_ = context_->extraFunctions();
 
-        apiName_ = "OpenGL " + std::to_string(got.majorVersion()) + "." + std::to_string(got.minorVersion());
+        apiName_ = std::string(es_ ? "OpenGL ES " : "OpenGL ") +
+                   std::to_string(got.majorVersion()) + "." + std::to_string(got.minorVersion());
         deviceName_ = reinterpret_cast<const char*>(gl_->glGetString(GL_RENDERER));
-        // Mesa's software renderers run on the CPU.
-        for (const char* sw : {"llvmpipe", "softpipe", "Software Rasterizer"})
+        // Software renderers run on the CPU: Mesa's, and SwiftShader (Android emulator).
+        for (const char* sw : {"llvmpipe", "softpipe", "Software Rasterizer", "SwiftShader"})
             if (deviceName_.find(sw) != std::string::npos) runsOnCpu_ = true;
 
         // 4. Debug messages: OpenGL's answer to the Vulkan validation layer.
@@ -99,17 +138,15 @@ public:
         }
 
         createProgram();
-
-        // Timestamp queries measure GPU time, if the driver has a GPU timer.
-        GLint timerBits = 0;
-        gl_->glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &timerBits);
-        if (timerBits > 0) gl_->glGenQueries(2, queries_);
+        gl_->glGenFramebuffers(1, &readFramebuffer_);
+        setUpTimer();
         checkError("initialization");
     }
 
     ~OpenGLImageProcessor() override {
         if (!context_ || !gl_ || !context_->makeCurrent(surface_.get())) return;
         deleteTextures();
+        if (readFramebuffer_) gl_->glDeleteFramebuffers(1, &readFramebuffer_);
         if (queries_[0]) gl_->glDeleteQueries(2, queries_);
         if (program_) gl_->glDeleteProgram(program_);
         logger_.reset();  // needs the context, so before doneCurrent()
@@ -143,6 +180,16 @@ public:
         gl_->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(width), GLsizei(height),
                              GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, rgba);
         gl_->glBindTexture(GL_TEXTURE_2D, 0);
+
+        // To read the result back, dst is attached to a framebuffer:
+        // glReadPixels reads from framebuffers (GL ES has no glGetTexImage).
+        gl_->glBindFramebuffer(GL_FRAMEBUFFER, readFramebuffer_);
+        gl_->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst_, 0);
+        const GLenum status = gl_->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        gl_->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("The result texture can't be read back (framebuffer status " +
+                                     std::to_string(status) + ")");
         checkError("setImage");
     }
 
@@ -156,29 +203,31 @@ public:
         gl_->glBindImageTexture(0, src_, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8UI);
         gl_->glBindImageTexture(1, dst_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8UI);
 
-        if (queries_[0]) gl_->glQueryCounter(queries_[0], GL_TIMESTAMP);
+        if (queries_[0]) {
+            if (es_) gl_->glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint_);  // resets the flag
+            queryCounter_(queries_[0], GL_TIMESTAMP);
+        }
         gl_->glDispatchCompute((width_ + kWorkgroupSize - 1) / kWorkgroupSize,
                                (height_ + kWorkgroupSize - 1) / kWorkgroupSize, 1);
-        if (queries_[0]) gl_->glQueryCounter(queries_[1], GL_TIMESTAMP);
+        if (queries_[0]) queryCounter_(queries_[1], GL_TIMESTAMP);
 
         // OpenGL synchronizes almost everything for you, but writes through
         // imageStore() are "incoherent": you must say which later operation
-        // will read them. Here, reading the texture back with glGetTexImage.
-        gl_->glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
-
-        // Read back. This waits until the GPU has finished.
-        gl_->glBindTexture(GL_TEXTURE_2D, dst_);
-        gl_->glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        gl_->glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, outRgba);
-        gl_->glBindTexture(GL_TEXTURE_2D, 0);
+        // will read them. Here: glReadPixels through a framebuffer.
+        gl_->glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
         gl_->glUseProgram(0);
+
+        readResult(outRgba);  // waits until the GPU has finished
 
         double ms = -1.0;
         if (queries_[0]) {
-            GLuint64 t0 = 0, t1 = 0;
-            gl_->glGetQueryObjectui64v(queries_[0], GL_QUERY_RESULT, &t0);
-            gl_->glGetQueryObjectui64v(queries_[1], GL_QUERY_RESULT, &t1);
-            ms = double(t1 - t0) / 1e6;  // nanoseconds -> milliseconds
+            quint64 t0 = 0, t1 = 0;
+            getQueryObjectui64v_(queries_[0], GL_QUERY_RESULT, &t0);
+            getQueryObjectui64v_(queries_[1], GL_QUERY_RESULT, &t1);
+            // GL ES: if the GPU was "disjoint" (e.g. changed clocks), the
+            // numbers are meaningless.
+            if (es_) gl_->glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint_);
+            if (!disjoint_) ms = double(t1 - t0) / 1e6;  // nanoseconds -> milliseconds
         }
         checkError("apply");
         return ms;
@@ -199,11 +248,62 @@ private:
         }
     }
 
+    void readResult(uint8_t* outRgba) {
+        gl_->glBindFramebuffer(GL_FRAMEBUFFER, readFramebuffer_);
+        gl_->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        const GLsizei w = GLsizei(width_), h = GLsizei(height_);
+        // Reading an integer texture as bytes is always allowed in desktop GL.
+        // GL ES only guarantees 32-bit integers (GL_UNSIGNED_INT) and lets the
+        // driver offer one more format; use bytes if it offers them.
+        GLint format = 0, type = 0;
+        if (es_) {
+            gl_->glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &format);
+            gl_->glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+        }
+        if (!es_ || (format == GL_RGBA_INTEGER && type == GL_UNSIGNED_BYTE)) {
+            gl_->glReadPixels(0, 0, w, h, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, outRgba);
+        } else {
+            std::vector<GLuint> wide(size_t(w) * size_t(h) * 4);
+            gl_->glReadPixels(0, 0, w, h, GL_RGBA_INTEGER, GL_UNSIGNED_INT, wide.data());
+            for (size_t i = 0; i < wide.size(); ++i) outRgba[i] = uint8_t(wide[i]);
+        }
+        gl_->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
+    void setUpTimer() {
+        // GPU timestamps: core in desktop GL 3.3+, an optional extension in GL ES.
+        const char* suffix = "";
+        if (es_) {
+            if (!context_->hasExtension("GL_EXT_disjoint_timer_query")) return;
+            suffix = "EXT";
+        }
+        auto resolve = [&](const char* name) {
+            return context_->getProcAddress(QByteArray(name) + suffix);
+        };
+        queryCounter_ = reinterpret_cast<QueryCounterFn>(resolve("glQueryCounter"));
+        getQueryObjectui64v_ =
+            reinterpret_cast<GetQueryObjectui64vFn>(resolve("glGetQueryObjectui64v"));
+        auto getQueryiv = reinterpret_cast<GetQueryivFn>(resolve("glGetQueryiv"));
+        if (!queryCounter_ || !getQueryObjectui64v_ || !getQueryiv) return;
+        GLint timerBits = 0;
+        getQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &timerBits);
+        if (timerBits > 0) gl_->glGenQueries(2, queries_);
+        gl_->glGetError();  // a driver without a timer may have flagged an error
+    }
+
     void createProgram() {
+        // The shader file has no #version line: it's chosen here, because
+        // desktop GL and GL ES need different ones. GL ES also requires a
+        // precision for integer and image types.
+        const std::string header = es_ ? "#version 310 es\n"
+                                         "precision highp int;\n"
+                                         "precision highp uimage2D;\n"
+                                       : "#version 430 core\n";
+        const GLchar* sources[] = {header.c_str(), reinterpret_cast<const GLchar*>(add_rgb_gl)};
+        const GLint lengths[] = {GLint(header.size()), GLint(add_rgb_gl_size)};
+
         GLuint shader = gl_->glCreateShader(GL_COMPUTE_SHADER);
-        const GLchar* source = reinterpret_cast<const GLchar*>(add_rgb_gl);
-        const GLint length = GLint(add_rgb_gl_size);
-        gl_->glShaderSource(shader, 1, &source, &length);
+        gl_->glShaderSource(shader, 2, sources, lengths);
         gl_->glCompileShader(shader);  // the driver compiles GLSL at run time
         GLint ok = 0;
         gl_->glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
@@ -253,12 +353,17 @@ private:
     std::unique_ptr<QOpenGLContext> context_;
     std::unique_ptr<QOffscreenSurface> surface_;
     std::unique_ptr<QOpenGLDebugLogger> logger_;
-    QOpenGLFunctions_4_3_Core* gl_ = nullptr;  // owned by the context
+    QOpenGLExtraFunctions* gl_ = nullptr;  // owned by the context
+    bool es_ = false;                      // OpenGL ES (Android) instead of desktop OpenGL
     std::string apiName_, deviceName_;
     bool runsOnCpu_ = false;
 
     GLuint program_ = 0;
-    GLuint queries_[2] = {0, 0};
+    GLuint readFramebuffer_ = 0;
+    GLuint queries_[2] = {0, 0};  // 0 = no GPU timer
+    GLint disjoint_ = 0;
+    QueryCounterFn queryCounter_ = nullptr;
+    GetQueryObjectui64vFn getQueryObjectui64v_ = nullptr;
     uint32_t width_ = 0, height_ = 0;
     GLuint src_ = 0, dst_ = 0;
 };
