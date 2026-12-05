@@ -179,16 +179,16 @@ set_target_properties(rgb_adder PROPERTIES
     # Android (Qt 6.8+)
     QT_ANDROID_PACKAGE_NAME org.example.rgb_adder
     QT_ANDROID_APP_NAME "GPU RGB Adder"
-    QT_ANDROID_VERSION_NAME 0.2.0
-    QT_ANDROID_VERSION_CODE 2)
+    QT_ANDROID_VERSION_NAME 0.3.0
+    QT_ANDROID_VERSION_CODE 3)
 if(IOS)
     # iOS bundle IDs may not contain "_". Version numbers go into Info.plist,
     # which qt_add_executable generates.
     set_target_properties(rgb_adder PROPERTIES
         MACOSX_BUNDLE_GUI_IDENTIFIER org.example.rgbadder
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.example.rgbadder
-        MACOSX_BUNDLE_SHORT_VERSION_STRING 0.2.0
-        MACOSX_BUNDLE_BUNDLE_VERSION 2
+        MACOSX_BUNDLE_SHORT_VERSION_STRING 0.3.0
+        MACOSX_BUNDLE_BUNDLE_VERSION 3
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")  # iPhone and iPad
     # Qt for iOS is linked statically: list the image format plugins to link.
     # iPhone photos are usually HEIC, which needs qtimageformats' macheif
