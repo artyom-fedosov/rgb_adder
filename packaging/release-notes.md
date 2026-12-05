@@ -8,6 +8,13 @@
 | FreeBSD amd64 | `rgb_adder-freebsd-amd64.tar.gz` | `pkg install qt6-base qt6-declarative vulkan-loader`, unpack, run `./rgb_adder`. |
 | Android 9+ (arm64) | `rgb_adder-android.apk` | Open it on the phone and allow installing from that source, or `adb install rgb_adder-android.apk`. Uninstall an older build first (each build has its own signing key). |
 
+**Android is experimental.** It has only been tested in the Android emulator
+on a machine without a GPU: there the GPU self-test passes (Vulkan), but the
+window is drawn incorrectly (missing images, stray shapes). It is not yet
+known whether that comes from the emulator's GPU emulation or from the app,
+and it hasn't been tried on a real phone yet. OpenGL ES (the fallback for
+phones without Vulkan 1.3) could not be tested in the emulator at all.
+
 **macOS first start:** the app isn't notarized by Apple, so macOS says
 *"Apple could not verify "rgb_adder" is free of malware"*. Click **Done**, then
 open **System Settings → Privacy & Security**, scroll down and click
