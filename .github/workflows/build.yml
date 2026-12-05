@@ -1,4 +1,5 @@
-# Builds, tests and packages the app on Linux, FreeBSD, macOS, Windows and Android.
+# Builds, tests and packages the app on Linux, FreeBSD, macOS, Windows,
+# Android and iOS.
 #
 # Every run uploads a ready-to-run package per platform as a workflow
 # artifact (Actions tab -> run -> "Artifacts"; needs a GitHub login, kept 90 days).
@@ -275,9 +276,66 @@ jobs:
           path: android-screenshot-*.png
           if-no-files-found: ignore
 
+  ios:  # Metal -> unsigned .ipa, to be signed with the user's own Apple ID (see README)
+    # Xcode 16 (macos-15): its iOS Simulator can still run x86_64 apps, and
+    # Qt's simulator libraries are x86_64-only.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.*'
+          host: mac
+          target: ios
+          arch: ios
+          autodesktop: true          # desktop Qt: its tools run during the build
+          modules: qtimageformats    # HEIC photos (and WebP, TIFF)
+      - name: Configure
+        run: |
+          QT=$(ls -d "$RUNNER_WORKSPACE"/Qt/6.11.*)
+          "$QT/ios/bin/qt-cmake" -S . -B build -G Xcode -DQT_HOST_PATH="$QT/macos"
+      - name: Build for iPhone and iPad (unsigned)
+        run: |
+          xcodebuild build -quiet -project build/rgb_adder.xcodeproj -target rgb_adder \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: Package .ipa
+        # An .ipa is a zip with the app in a Payload folder. Unsigned: tools
+        # like AltStore or Sideloadly sign it with your Apple ID on install.
+        run: |
+          app=build/Release-iphoneos/rgb_adder.app
+          lipo -info "$app/rgb_adder"
+          mkdir -p Payload && cp -R "$app" Payload/
+          zip -qry rgb_adder-ios-unsigned.ipa Payload
+          ls -l rgb_adder-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgb_adder-ios
+          path: rgb_adder-ios-unsigned.ipa
+          if-no-files-found: error
+      # The simulator test is informative: it may break with runner image
+      # changes, so it doesn't fail the build.
+      - name: Build for the iOS Simulator
+        id: simbuild
+        continue-on-error: true
+        run: |
+          xcodebuild build -quiet -project build/rgb_adder.xcodeproj -target rgb_adder \
+            -configuration Release -sdk iphonesimulator ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-"
+      - name: Test in the iOS Simulator
+        if: steps.simbuild.outcome == 'success'
+        continue-on-error: true
+        run: bash packaging/ios-simulator-test.sh build/Release-iphonesimulator/rgb_adder.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator-screenshot
+          path: ios-screenshot.png
+          if-no-files-found: ignore
+
   release:  # only for tags like v1.0.0
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, freebsd, macos, windows, android]
+    needs: [linux, freebsd, macos, windows, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write  # needed to create the release
@@ -299,4 +357,5 @@ jobs:
             rgb_adder-freebsd-amd64/rgb_adder-freebsd-amd64.tar.gz \
             rgb_adder-macos/rgb_adder-macos.dmg \
             rgb_adder-windows-x64.zip \
-            rgb_adder-android/rgb_adder-android.apk
+            rgb_adder-android/rgb_adder-android.apk \
+            rgb_adder-ios/rgb_adder-ios-unsigned.ipa

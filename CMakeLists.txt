@@ -21,7 +21,7 @@ find_package(Qt6 REQUIRED COMPONENTS Gui Qml Quick)
 # Linux, FreeBSD and Android get two: Vulkan, and OpenGL (OpenGL ES on
 # Android) as the run-time fallback. The choice between them happens at run
 # time in src/image_processor.cpp.
-if(APPLE)
+if(APPLE)  # macOS and iOS
     set(GPU_BACKENDS Metal)
 elseif(WIN32)
     set(GPU_BACKENDS D3D12)
@@ -181,11 +181,33 @@ set_target_properties(rgb_adder PROPERTIES
     QT_ANDROID_APP_NAME "GPU RGB Adder"
     QT_ANDROID_VERSION_NAME 0.2.0
     QT_ANDROID_VERSION_CODE 2)
+if(IOS)
+    # iOS bundle IDs may not contain "_". Version numbers go into Info.plist,
+    # which qt_add_executable generates.
+    set_target_properties(rgb_adder PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.example.rgbadder
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.example.rgbadder
+        MACOSX_BUNDLE_SHORT_VERSION_STRING 0.2.0
+        MACOSX_BUNDLE_BUNDLE_VERSION 2
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")  # iPhone and iPad
+    # Qt for iOS is linked statically: list the image format plugins to link.
+    # iPhone photos are usually HEIC, which needs qtimageformats' macheif
+    # plugin (it uses Apple's own decoder).
+    set(_image_plugins "")
+    foreach(_plugin QJpegPlugin QGifPlugin QMacHeifPlugin QWebpPlugin QTiffPlugin)
+        if(TARGET Qt6::${_plugin})
+            list(APPEND _image_plugins Qt6::${_plugin})
+        endif()
+    endforeach()
+    message(STATUS "Image format plugins for iOS: ${_image_plugins}")
+    qt_import_plugins(rgb_adder INCLUDE_BY_TYPE imageformats ${_image_plugins})
+endif()
 
 # Command-line self-test: runs the shader through the chosen backend and
 # compares every byte with the CPU. Run it with `ctest` or directly.
-# (Not on Android: there, `rgb_adder --selftest` does the same inside the app.)
-if(NOT ANDROID)
+# (Not on Android and iOS: there, `rgb_adder --selftest` does the same inside
+# the app, since apps on phones can't be plain command-line programs.)
+if(NOT ANDROID AND NOT IOS)
     add_executable(rgb_adder_selftest src/selftest_main.cpp)
     target_link_libraries(rgb_adder_selftest PRIVATE gpu_backends Qt6::Gui)
     target_compile_options(rgb_adder_selftest PRIVATE ${WARNING_FLAGS})
@@ -197,10 +219,10 @@ endif()
 # ---------------------------------------------------------------------------
 # Installation (used by the packaging steps in .github/workflows/build.yml)
 # ---------------------------------------------------------------------------
-# (Not on Android: there the app is a library inside the APK, made by the
-# "apk" target.)
+# (Not on Android and iOS: packages there are made by the "apk" target and
+# by xcodebuild, see .github/workflows/build.yml.)
 include(GNUInstallDirs)
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT IOS)
     install(TARGETS rgb_adder
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         BUNDLE  DESTINATION .)
