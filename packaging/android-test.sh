@@ -4,15 +4,13 @@
 #   1. the GPU self-test inside the app, with each backend;
 #   2. the QML user interface (no QML warnings);
 #   3. screenshots of the app with an image open: android-screenshot-auto.png
-#      (backend chosen automatically), android-screenshot-vulkan.png, and
-#      android-screenshot-software-ui.png (window drawn on the CPU, to tell
-#      the emulator's GPU emulation apart from problems in the app).
+#      (backend chosen automatically) and android-screenshot-vulkan.png.
 #
 # Usage: packaging/android-test.sh rgb_adder-android.apk
 #
 # Android apps have no console: the app writes its results to logcat as
-# "RGBTEST <line>", and arguments reach it through the "applicationArguments"
-# intent extra, which Qt's Android launcher passes on to main().
+# "RGBTEST <line>", and its arguments come from the "rgb_adder_args" intent
+# extra, which the app reads itself (see src/main.cpp).
 
 apk=$1
 pkg=org.example.rgb_adder
@@ -26,7 +24,7 @@ echo "Activity: $activity"
 # print its RGBTEST lines, and set $code (empty if it never finished).
 run_app() {
     adb logcat -c
-    adb shell "am start -W -n $activity -e applicationArguments '$1'" > /dev/null
+    adb shell "am start -W -n $activity -e rgb_adder_args '$1'" > /dev/null
     finished=no
     for _ in $(seq 1 90); do
         if adb logcat -d | grep -q "RGBTEST exit code"; then finished=yes; break; fi
@@ -77,11 +75,10 @@ with open("test.ppm", "wb") as f:
 PY
 adb push test.ppm /data/local/tmp/test.ppm > /dev/null
 adb shell chmod 644 /data/local/tmp/test.ppm
-for variant in auto vulkan software-ui; do
+for variant in auto vulkan; do
     args="--offsets=120,-80,0 /data/local/tmp/test.ppm"
     [ $variant = vulkan ] && args="--backend=vulkan $args"
-    [ $variant = software-ui ] && args="--software-ui $args"
-    adb shell "am start -W -n $activity -e applicationArguments '$args'" > /dev/null
+    adb shell "am start -W -n $activity -e rgb_adder_args '$args'" > /dev/null
     sleep 8
     adb exec-out screencap -p > android-screenshot-$variant.png
     adb shell am force-stop "$pkg"

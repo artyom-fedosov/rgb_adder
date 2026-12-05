@@ -23,8 +23,18 @@
 //   --size=WxH       window size (e.g. 400x800 to try the phone layout)
 //   --software-ui    draw the window on the CPU (Qt Quick's software
 //                    renderer), to rule out GPU driver problems in the UI
+//
+// On Android, where apps have no command line, the same options come from the
+// "rgb_adder_args" intent extra:
+//   adb shell am start -n <activity> -e rgb_adder_args '--selftest --backend=opengl'
+// (Qt's own "applicationArguments" extra is ignored in release builds.)
 
 #include <QCommandLineParser>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>  // QNativeInterface::QAndroidApplication
+#include <QJniObject>
+#include <QProcess>          // QProcess::splitCommand
+#endif
 #include <QDir>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -57,6 +67,20 @@ void printLine(const std::string& line) {
 #endif
 }
 
+#ifdef Q_OS_ANDROID
+// The "rgb_adder_args" string extra of the Intent that started the activity.
+QStringList androidIntentArguments() {
+    QJniObject activity = QNativeInterface::QAndroidApplication::context();
+    if (!activity.isValid()) return {};
+    QJniObject intent = activity.callObjectMethod("getIntent", "()Landroid/content/Intent;");
+    if (!intent.isValid()) return {};
+    QJniObject extra = intent.callObjectMethod(
+        "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;",
+        QJniObject::fromString("rgb_adder_args").object<jstring>());
+    return extra.isValid() ? QProcess::splitCommand(extra.toString()) : QStringList();
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -80,7 +104,11 @@ int main(int argc, char** argv) {
     parser.addOptions({backendOpt, selftestOpt, checkUiOpt, screenshotOpt, offsetsOpt, sizeOpt,
                        softwareUiOpt});
     parser.addPositionalArgument("image", "Image to open.");
-    parser.process(app);
+    QStringList arguments = app.arguments();
+#ifdef Q_OS_ANDROID
+    arguments += androidIntentArguments();
+#endif
+    parser.process(arguments);
 
     if (parser.isSet(backendOpt))
         qputenv("RGB_ADDER_BACKEND", parser.value(backendOpt).toUtf8());

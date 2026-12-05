@@ -1,6 +1,6 @@
 # GPU RGB Adder
 
-An app for desktops and Android phones: open an image, choose numbers for
+An app for desktops, Android and iOS: open an image, choose numbers for
 **R**, **G** and **B** (-255 to +255) with the sliders or fields, and a GPU
 **compute shader** adds them to every pixel. Each channel is clamped to
 0..255 and alpha is left alone. The result updates as you drag and can be
@@ -17,6 +17,7 @@ a wide window, stacked on a phone. The GPU work uses each platform's native API:
 | macOS    | Metal       | `src/metal/metal_processor.mm`    | `shaders/add_rgb.metal` (compiled at run time) |
 | Windows  | Direct3D 12 | `src/d3d12/d3d12_processor.cpp`   | `shaders/add_rgb.hlsl` (compiled at run time) |
 | Android  | Vulkan 1.3, OpenGL ES 3.1 fallback | same as Linux | same as Linux (the GL shader gets a GL ES `#version` line at run time) |
+| iOS, iPadOS | Metal    | same as macOS | same as macOS |
 
 CMake compiles the backends for the platform. All of them implement the small
 `ImageProcessor` interface in `src/image_processor.h`, so the UI code is
@@ -37,6 +38,7 @@ build of `main` is also under [Actions](https://github.com/artyom-fedosov/rgb_ad
 | Windows 10/11 x64 | `rgb_adder-windows-x64.zip` | Unzip, run `rgb_adder.exe`. Nothing to install. |
 | FreeBSD amd64 | `rgb_adder-freebsd-amd64.tar.gz` | `pkg install qt6-base qt6-declarative vulkan-loader`, unpack, run `./rgb_adder`. See the README inside. |
 | Android 9+ (arm64 phones, x86_64 emulators) | `rgb_adder-android.apk` | See *Android install* below. |
+| iPhone / iPad | `rgb_adder-ios-unsigned.ipa` | Must be signed on install; see *iOS install* below. |
 
 **macOS first start:** the app isn't notarized by Apple, so macOS says
 *"Apple could not verify "rgb_adder" is free of malware"*. Click **Done**, then
@@ -54,8 +56,25 @@ USB cable and developer mode: `adb install rgb_adder-android.apk`. Every CI
 build is signed with a new throwaway key, so to install a newer build,
 uninstall the old one first.
 
+**iOS install:** the .ipa is not signed, and iOS only runs signed apps. A
+sideloading tool signs it with **your own Apple ID** (a free one is enough)
+while installing it:
+
+- [AltStore](https://altstore.io) (classic, not *PAL*) or
+  [SideStore](https://sidestore.io): install the tool on the iPhone once (with
+  a Mac or PC), then open the .ipa with it;
+- or [Sideloadly](https://sideloadly.io) on a Mac or PC, with the iPhone
+  connected by cable.
+
+With a free Apple ID the signature lasts **7 days** (AltStore/SideStore can
+refresh it), and at most 3 such apps can be installed. iOS 16+ also asks you
+to enable **Settings → Privacy & Security → Developer Mode** once. The EU's
+alternative app marketplaces (e.g. AltStore PAL) and web distribution don't
+help here: they only accept apps that the developer has signed with a paid
+Apple Developer account and Apple has notarized.
+
 To publish a new release: `git tag v1.0.0 && git push origin v1.0.0`.
-The workflow builds all five packages and attaches them to the release.
+The workflow builds all six packages and attaches them to the release.
 
 ## Which backend is used (Linux, FreeBSD, Android)
 
@@ -167,6 +186,20 @@ Debug builds are signed with the SDK's debug key, so they install directly.
 Messages the app prints (`[gpu]`, `[gl debug]`, QML warnings) are in
 `adb logcat`.
 
+### iOS
+
+Needs a Mac with Xcode, and Qt 6.11 for iOS plus Qt 6.11 for macOS (Qt Online
+Installer; add *Qt Image Formats* for HEIC photos). Then:
+
+```sh
+QT=~/Qt/6.11.0
+$QT/ios/bin/qt-cmake -S . -B build-ios -G Xcode -DQT_HOST_PATH=$QT/macos
+open build-ios/rgb_adder.xcodeproj
+```
+In Xcode choose your iPhone, set *Signing & Capabilities → Team* to your
+Apple ID, and press Run. Qt's iOS Simulator libraries are x86_64 only, so on
+Apple Silicon the simulator must run under Rosetta (see Qt's iOS docs).
+
 ### Self-test
 
 `rgb_adder_selftest` runs the shader through the backend the app would pick
@@ -181,7 +214,8 @@ RGB_ADDER_BACKEND=opengl ./build/rgb_adder_selftest
 CI runs it on every platform. The CI machines have no GPU, so it tests the
 real backends on CPU implementations: Vulkan on Mesa's lavapipe, OpenGL and
 OpenGL ES on llvmpipe, Direct3D 12 on WARP, Metal on the macOS runner's
-virtual GPU, and on Android Vulkan and OpenGL ES on the emulator's SwiftShader.
+virtual GPU, on Android Vulkan and OpenGL ES on the emulator's SwiftShader,
+and Metal in the iOS Simulator (`packaging/ios-simulator-test.sh`).
 
 The app has the same test built in, which is how it runs on Android
 (`packaging/android-test.sh`), plus a check of the user interface:
@@ -193,14 +227,16 @@ QT_QPA_PLATFORM=offscreen ./build/rgb_adder --check-ui --size=400x800 \
     --offsets=50,0,-50 --screenshot=phone.png photo.jpg              # look at the phone layout
 ```
 
-### All five at once: GitHub Actions
+### All six at once: GitHub Actions
 
 `.github/workflows/build.yml` builds, tests (see [Self-test](#self-test)) and
-packages the app on Linux, FreeBSD (in a VM), macOS, Windows and Android (with
-a test run in the Android emulator) on every push (see [Download](#download)).
+packages the app on Linux, FreeBSD (in a VM), macOS, Windows, Android and iOS
+(with test runs in the Android emulator and the iOS Simulator) on every push
+(see [Download](#download)).
 The packaging steps there are also the recipe for doing it by hand:
 `linuxdeploy` (AppImage), `macdeployqt` + `codesign` + `hdiutil` (.dmg),
-`windeployqt` (Windows), `qt-cmake` + `apksigner` (Android).
+`windeployqt` (Windows), `qt-cmake` + `apksigner` (Android), `qt-cmake -G Xcode` +
+`xcodebuild` (iOS).
 
 ## How the code is split
 
