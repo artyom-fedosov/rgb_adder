@@ -82,11 +82,12 @@ jobs:
           ./linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
           ls -l rgb_adder-linux-x86_64.AppImage
       - name: Test the AppImage's user interface
+        # Under a virtual X server: the AppImage bundles only the platform
+        # plugins real desktops use (X11, Wayland), not "offscreen".
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-          QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
-        run: ./rgb_adder-linux-x86_64.AppImage --check-ui
+        run: xvfb-run -a env QT_QPA_PLATFORM=xcb ./rgb_adder-linux-x86_64.AppImage --check-ui
       - uses: actions/upload-artifact@v4
         with:
           name: rgb_adder-linux-x86_64
@@ -208,17 +209,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Qt for Android, for two CPU types, plus desktop Qt for the build tools.
+      # Since Qt 6.7 the Android packages are listed under host "all_os".
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.*'
-          host: linux
+          host: all_os
           target: android
           arch: android_arm64_v8a
           autodesktop: true
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.*'
-          host: linux
+          host: all_os
           target: android
           arch: android_x86_64
       - name: Install the Android NDK
