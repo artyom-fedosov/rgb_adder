@@ -20,7 +20,24 @@ CMake compiles the backends for the platform. All of them implement the small
 identical everywhere. Shaders are embedded into the executable at build time
 (`cmake/embed_file.cmake`), so the program needs no files next to it.
 
-### Which backend is used (Linux, FreeBSD)
+## Download
+
+Ready-to-run packages are attached to each
+[release](https://github.com/artyom-fedosov/rgb_adder/releases). The newest
+build of `main` is also under [Actions](https://github.com/artyom-fedosov/rgb_adder/actions)
+→ latest run → *Artifacts* (needs a GitHub login).
+
+| Platform | File | How to start it |
+|----------|------|-----------------|
+| Linux x86-64 | `rgb_adder-linux-x86_64.AppImage` | `chmod +x rgb_adder-linux-x86_64.AppImage`, then run it. Needs glibc 2.39+ (e.g. Ubuntu 24.04, Fedora 40, Debian 13 or newer). |
+| macOS 13+ (Apple Silicon and Intel) | `rgb_adder-macos.dmg` | Open the .dmg, drag *rgb_adder* to Applications. It isn't notarized by Apple, so the first time right-click it → *Open* (or *System Settings → Privacy & Security → Open Anyway*). |
+| Windows 10/11 x64 | `rgb_adder-windows-x64.zip` | Unzip, run `rgb_adder.exe`. Nothing to install. |
+| FreeBSD amd64 | `rgb_adder-freebsd-amd64.tar.gz` | `pkg install qt6-base vulkan-loader`, unpack, run `./rgb_adder`. See the README inside. |
+
+To publish a new release: `git tag v1.0.0 && git push origin v1.0.0`.
+The workflow builds all four packages and attaches them to the release.
+
+## Which backend is used (Linux, FreeBSD)
 
 At startup `createImageProcessor()` (`src/image_processor.cpp`) tries the
 backends in order, Vulkan first, and uses OpenGL when:
@@ -103,9 +120,11 @@ features → Graphics Tools*. Without it the app just runs without the layer.
 
 ### All four at once: GitHub Actions
 
-`.github/workflows/build.yml` builds on Linux, FreeBSD (in a VM), macOS and
-Windows. Push the project to a GitHub repository and open the *Actions* tab.
-The Windows job also uploads a ready-to-run folder.
+`.github/workflows/build.yml` builds and packages the app on Linux, FreeBSD
+(in a VM), macOS and Windows on every push (see [Download](#download)).
+The packaging steps there are also the recipe for doing it by hand:
+`linuxdeploy` (AppImage), `macdeployqt` + `codesign` + `hdiutil` (.dmg),
+`windeployqt` (Windows).
 
 ## How the code is split
 

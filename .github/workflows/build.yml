@@ -70,19 +70,20 @@ jobs:
           path: rgb_adder-freebsd-amd64.tar.gz
           if-no-files-found: error
 
-  macos:  # Metal -> .dmg (Apple Silicon + Intel)
+  macos:  # Metal -> .dmg (Apple Silicon + Intel, macOS 13+)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       # The official Qt build (not Homebrew's) is universal (arm64 + x86_64)
-      # and supports older macOS versions.
+      # and supports older macOS versions. Qt 6.11+ is needed with Xcode 26:
+      # older Qt links the AGL framework, which the macOS 26 SDK removed.
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.*'
+          version: '6.11.*'
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           cmake --build build
       - name: Package .dmg
         run: |
