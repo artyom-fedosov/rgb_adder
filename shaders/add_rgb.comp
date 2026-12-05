@@ -1,0 +1,30 @@
+#version 450
+// Adds (R, G, B) offsets to every pixel, clamping each channel to 0..255.
+//
+// One invocation (thread) handles one pixel. Threads are grouped into 16x16
+// workgroups; the host dispatches enough workgroups to cover the whole image.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// rgba8ui = 4 x 8-bit *unsigned integer* channels, so the shader sees the
+// pixel as uvec4(0..255, ...) and the math is exact integer math.
+layout(set = 0, binding = 0, rgba8ui) uniform readonly  uimage2D srcImage;
+layout(set = 0, binding = 1, rgba8ui) uniform writeonly uimage2D dstImage;
+
+// Push constants: small values the host writes straight into the command buffer.
+layout(push_constant) uniform Params {
+    ivec4 offset;   // .rgb = values to add (may be negative), .a unused
+};
+
+void main() {
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+
+    // The image size is rarely a multiple of 16: skip threads outside it.
+    if (any(greaterThanEqual(pos, imageSize(srcImage)))) {
+        return;
+    }
+
+    uvec4 pixel = imageLoad(srcImage, pos);
+    ivec3 rgb = clamp(ivec3(pixel.rgb) + offset.rgb, 0, 255);
+    imageStore(dstImage, pos, uvec4(rgb, pixel.a));   // alpha unchanged
+}

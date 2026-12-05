@@ -1,0 +1,53 @@
+# Builds the app on all four platforms. Push the project to GitHub to run it
+# (or start it by hand from the Actions tab: workflow_dispatch).
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:  # Vulkan + OpenGL fallback
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build qt6-base-dev libqt6opengl6-dev libgl-dev libvulkan-dev glslc
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+
+  freebsd:  # Vulkan + OpenGL fallback, inside a FreeBSD virtual machine
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          prepare: pkg install -y cmake ninja qt6-base vulkan-headers vulkan-loader shaderc
+          run: |
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build build
+
+  macos:  # Metal
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install qt ninja
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+      - run: cmake --build build
+
+  windows:  # Direct3D 11
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          arch: win64_msvc2022_64
+      - run: cmake -S . -B build
+      - run: cmake --build build --config Release
+      - name: Bundle Qt DLLs next to the .exe
+        run: windeployqt build/Release/rgb_adder.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgb_adder-windows
+          path: build/Release/

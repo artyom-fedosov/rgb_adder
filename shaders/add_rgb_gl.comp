@@ -1,0 +1,28 @@
+#version 430
+// OpenGL version of add_rgb.comp (the Vulkan/Linux fallback, OpenGL 4.3+).
+// Adds (R, G, B) offsets to every pixel, clamping each channel to 0..255.
+//
+// Differences from the Vulkan GLSL:
+//   #version 430 (compute shaders arrived in OpenGL 4.3) instead of 450
+//   binding = image unit set with glBindImageTexture() (no descriptor sets)
+//   a plain uniform set with glUniform4i() instead of a push constant
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0, rgba8ui) uniform readonly  uimage2D srcImage;
+layout(binding = 1, rgba8ui) uniform writeonly uimage2D dstImage;
+
+layout(location = 0) uniform ivec4 offset;  // .rgb = values to add, .a unused
+
+void main() {
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+
+    // The image size is rarely a multiple of 16: skip threads outside it.
+    if (any(greaterThanEqual(pos, imageSize(srcImage)))) {
+        return;
+    }
+
+    uvec4 pixel = imageLoad(srcImage, pos);
+    ivec3 rgb = clamp(ivec3(pixel.rgb) + offset.rgb, 0, 255);
+    imageStore(dstImage, pos, uvec4(rgb, pixel.a));   // alpha unchanged
+}
