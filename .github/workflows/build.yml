@@ -1,22 +1,56 @@
-# Builds the app on all four platforms. Push the project to GitHub to run it
-# (or start it by hand from the Actions tab: workflow_dispatch).
+# Builds and packages the app on all four platforms.
+#
+# Every run uploads a ready-to-run package per platform as a workflow
+# artifact (Actions tab -> run -> "Artifacts"; needs a GitHub login, kept 90 days).
+# Pushing a tag like v1.0.0 also publishes them as a GitHub Release.
 name: build
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 jobs:
-  linux:  # Vulkan + OpenGL fallback
+  linux:  # Vulkan + OpenGL fallback -> AppImage
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build qt6-base-dev libqt6opengl6-dev libgl-dev libvulkan-dev glslc
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build qt6-base-dev qt6-wayland \
+            libqt6opengl6-dev libgl-dev libvulkan-dev glslc qmake6
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build
+          DESTDIR=AppDir cmake --install build
+      - name: Package AppImage
+        # linuxdeploy copies the Qt libraries and plugins the app uses into
+        # AppDir and turns it into one executable file. System libraries that
+        # must come from the user's machine (libc, libGL, libvulkan, GPU
+        # drivers) are deliberately left out.
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1        # run linuxdeploy without FUSE
+          QMAKE: /usr/bin/qmake6             # tells the Qt plugin which Qt to bundle
+          EXTRA_PLATFORM_PLUGINS: libqwayland-egl.so;libqwayland-generic.so
+          LDAI_OUTPUT: rgb_adder-linux-x86_64.AppImage
+          OUTPUT: rgb_adder-linux-x86_64.AppImage
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt --output appimage
+          ls -l rgb_adder-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgb_adder-linux-x86_64
+          path: rgb_adder-linux-x86_64.AppImage
+          if-no-files-found: error
 
-  freebsd:  # Vulkan + OpenGL fallback, inside a FreeBSD virtual machine
+  freebsd:  # Vulkan + OpenGL fallback, inside a FreeBSD VM -> .tar.gz
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -26,16 +60,46 @@ jobs:
           run: |
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
             cmake --build build
+            dir=rgb_adder-freebsd$(uname -r | cut -d. -f1)-amd64
+            mkdir -p "$dir"
+            cp build/rgb_adder packaging/README-freebsd.txt "$dir"/
+            tar -czf rgb_adder-freebsd-amd64.tar.gz "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgb_adder-freebsd-amd64
+          path: rgb_adder-freebsd-amd64.tar.gz
+          if-no-files-found: error
 
-  macos:  # Metal
+  macos:  # Metal -> .dmg (Apple Silicon + Intel)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: brew install qt ninja
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
-      - run: cmake --build build
+      # The official Qt build (not Homebrew's) is universal (arm64 + x86_64)
+      # and supports older macOS versions.
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build
+      - name: Package .dmg
+        run: |
+          # Copy the Qt frameworks and plugins into rgb_adder.app.
+          "$QT_ROOT_DIR/bin/macdeployqt" build/rgb_adder.app
+          # macdeployqt rewrote the binaries, so sign again. Ad-hoc signing
+          # ("-") is free; Apple Silicon refuses to run unsigned code at all.
+          codesign --force --deep --sign - build/rgb_adder.app
+          hdiutil create -volname "GPU RGB Adder" -srcfolder build/rgb_adder.app \
+            -ov -format UDZO rgb_adder-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rgb_adder-macos
+          path: rgb_adder-macos.dmg
+          if-no-files-found: error
 
-  windows:  # Direct3D 11
+  windows:  # Direct3D 11 -> folder with .exe + DLLs
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,11 +107,45 @@ jobs:
         with:
           version: '6.8.*'
           arch: win64_msvc2022_64
-      - run: cmake -S . -B build
-      - run: cmake --build build --config Release
-      - name: Bundle Qt DLLs next to the .exe
-        run: windeployqt build/Release/rgb_adder.exe
+      - name: Build
+        run: |
+          cmake -S . -B build
+          cmake --build build --config Release
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/rgb_adder.exe dist/
+          # Copy the Qt DLLs and plugins the .exe needs.
+          windeployqt --release --no-translations dist/rgb_adder.exe
+          # Qt and the app need the Visual C++ runtime. Ship its DLLs next to
+          # the .exe ("app-local" deployment) so users don't have to install it.
+          Copy-Item C:/Windows/System32/msvcp140*.dll, C:/Windows/System32/vcruntime140*.dll dist/
+          Get-ChildItem dist
       - uses: actions/upload-artifact@v4
         with:
-          name: rgb_adder-windows
-          path: build/Release/
+          name: rgb_adder-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+  release:  # only for tags like v1.0.0
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, freebsd, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # needed to create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd artifacts
+          (cd rgb_adder-windows-x64 && zip -r ../rgb_adder-windows-x64.zip .)
+          gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" \
+            --title "${{ github.ref_name }}" --generate-notes \
+            rgb_adder-linux-x86_64/rgb_adder-linux-x86_64.AppImage \
+            rgb_adder-freebsd-amd64/rgb_adder-freebsd-amd64.tar.gz \
+            rgb_adder-macos/rgb_adder-macos.dmg \
+            rgb_adder-windows-x64.zip

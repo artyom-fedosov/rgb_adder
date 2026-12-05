@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GPU RGB Adder
+Comment=Add R, G and B values to every pixel of an image on the GPU
+Exec=rgb_adder %f
+Icon=rgb_adder
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=image/png;image/jpeg;image/bmp;image/webp;image/gif;

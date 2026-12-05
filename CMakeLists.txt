@@ -143,3 +143,18 @@ if(MSVC)
 else()
     target_compile_options(rgb_adder PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
+
+# ---------------------------------------------------------------------------
+# Installation (used by the packaging steps in .github/workflows/build.yml)
+# ---------------------------------------------------------------------------
+include(GNUInstallDirs)
+install(TARGETS rgb_adder
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    BUNDLE  DESTINATION .)
+if(UNIX AND NOT APPLE)
+    # Desktop menu entry + icon (Linux/FreeBSD desktops, and the AppImage).
+    install(FILES packaging/rgb_adder.desktop
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES packaging/rgb_adder.png
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
+endif()

@@ -1,6 +1,5 @@
 #include "vulkan_processor.h"
 
-#include <vulkan/vk_enum_string_helper.h>  // string_VkResult()
 
 #include "add_rgb_spv.h"  // generated at build time: SPIR-V of shaders/add_rgb.comp
 
@@ -9,6 +8,36 @@
 #include <stdexcept>
 #include <vector>
 
+namespace {
+
+// Name of a VkResult, for error messages. (Vulkan-Headers has a generated
+// string_VkResult() in vk_enum_string_helper.h, but older distributions,
+// e.g. Ubuntu 24.04, don't ship that header.)
+std::string resultName(VkResult r) {
+    switch (r) {
+#define RGB_VK_CASE(name) case name: return #name;
+        RGB_VK_CASE(VK_NOT_READY)
+        RGB_VK_CASE(VK_TIMEOUT)
+        RGB_VK_CASE(VK_INCOMPLETE)
+        RGB_VK_CASE(VK_ERROR_OUT_OF_HOST_MEMORY)
+        RGB_VK_CASE(VK_ERROR_OUT_OF_DEVICE_MEMORY)
+        RGB_VK_CASE(VK_ERROR_INITIALIZATION_FAILED)
+        RGB_VK_CASE(VK_ERROR_DEVICE_LOST)
+        RGB_VK_CASE(VK_ERROR_MEMORY_MAP_FAILED)
+        RGB_VK_CASE(VK_ERROR_LAYER_NOT_PRESENT)
+        RGB_VK_CASE(VK_ERROR_EXTENSION_NOT_PRESENT)
+        RGB_VK_CASE(VK_ERROR_FEATURE_NOT_PRESENT)
+        RGB_VK_CASE(VK_ERROR_INCOMPATIBLE_DRIVER)
+        RGB_VK_CASE(VK_ERROR_TOO_MANY_OBJECTS)
+        RGB_VK_CASE(VK_ERROR_FORMAT_NOT_SUPPORTED)
+        RGB_VK_CASE(VK_ERROR_OUT_OF_POOL_MEMORY)
+#undef RGB_VK_CASE
+        default: return "VkResult " + std::to_string(int(r));
+    }
+}
+
+}  // namespace
+
 // Every Vulkan call returns a VkResult; turn failures into exceptions so the
 // GUI can show them in a message box.
 #define VK_CHECK(call)                                                             \
@@ -16,7 +45,7 @@
         VkResult r_ = (call);                                                      \
         if (r_ != VK_SUCCESS)                                                      \
             throw std::runtime_error(std::string(#call) + " failed: " +            \
-                                     string_VkResult(r_));                         \
+                                     resultName(r_));                              \
     } while (0)
 
 namespace {
