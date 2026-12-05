@@ -118,6 +118,14 @@ void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
     list->ResourceBarrier(1, &b);
 }
 
+// WARP can show up as a normal adapter called "Microsoft Basic Render Driver"
+// (e.g. on machines or VMs without a GPU driver), without the SOFTWARE flag.
+// Its IDs are fixed: vendor 0x1414 (Microsoft), device 0x8C.
+bool isSoftwareAdapter(const DXGI_ADAPTER_DESC1& desc) {
+    return (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
+           (desc.VendorId == 0x1414 && desc.DeviceId == 0x8C);
+}
+
 class D3D12ImageProcessor final : public ImageProcessor {
 public:
     D3D12ImageProcessor() {
@@ -171,8 +179,11 @@ public:
         // to start at a multiple of 256 bytes (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT),
         // so a row in the buffer may be longer than width * 4. The device
         // computes the exact layout ("footprint") for us.
+        // Note: only the rows *between* rows are padded; the last row is not,
+        // so totalBytes = RowPitch * (height - 1) + width * 4 (plus Offset).
         UINT64 totalBytes = 0;
         device_->GetCopyableFootprints(&tex, 0, 1, 0, &footprint_, nullptr, nullptr, &totalBytes);
+        bufferBytes_ = SIZE_T(totalBytes);
         const size_t rowBytes = size_t(width) * 4;
 
         // --- Upload buffer (UPLOAD heap): CPU writes the pixels, row by row.
@@ -262,8 +273,8 @@ public:
         submitAndWait();
 
         // Read the result, skipping the row padding.
-        const D3D12_RANGE readRange{0, SIZE_T(footprint_.Offset) +
-                                           SIZE_T(footprint_.Footprint.RowPitch) * height_};
+        // The range must stay inside the buffer (its last row has no padding).
+        const D3D12_RANGE readRange{0, bufferBytes_};
         const D3D12_RANGE noWrite{0, 0};  // tells D3D the CPU wrote nothing
         uint8_t* mapped = nullptr;
         HR_CHECK(readback_->Map(0, &readRange, reinterpret_cast<void**>(&mapped)));
@@ -301,7 +312,7 @@ private:
         for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
             DXGI_ADAPTER_DESC1 desc{};
             adapter->GetDesc1(&desc);
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;  // skip CPU renderers here
+            if (isSoftwareAdapter(desc)) continue;  // try real GPUs first
             if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
                                             IID_PPV_ARGS(&device_)))) {
                 deviceName_ = toUtf8(desc.Description);
@@ -504,6 +515,7 @@ private:
     uint32_t width_ = 0, height_ = 0;
     ComPtr<ID3D12Resource> src_, dst_, readback_;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint_{};  // row layout in upload/readback buffers
+    SIZE_T bufferBytes_ = 0;                          // size of the upload/readback buffers
 };
 
 }  // namespace
