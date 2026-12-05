@@ -197,10 +197,14 @@ endif()
 # ---------------------------------------------------------------------------
 # Installation (used by the packaging steps in .github/workflows/build.yml)
 # ---------------------------------------------------------------------------
+# (Not on Android: there the app is a library inside the APK, made by the
+# "apk" target.)
 include(GNUInstallDirs)
-install(TARGETS rgb_adder
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    BUNDLE  DESTINATION .)
+if(NOT ANDROID)
+    install(TARGETS rgb_adder
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        BUNDLE  DESTINATION .)
+endif()
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     # Desktop menu entry + icon (Linux/FreeBSD desktops, and the AppImage).
     install(FILES packaging/rgb_adder.desktop
