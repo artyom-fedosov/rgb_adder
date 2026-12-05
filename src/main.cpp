@@ -21,6 +21,8 @@
 //   --screenshot=F   with --check-ui: save the window as image file F
 //   --offsets=R,G,B  start with these values, e.g. --offsets=50,0,-50
 //   --size=WxH       window size (e.g. 400x800 to try the phone layout)
+//   --software-ui    draw the window on the CPU (Qt Quick's software
+//                    renderer), to rule out GPU driver problems in the UI
 
 #include <QCommandLineParser>
 #include <QDir>
@@ -31,6 +33,7 @@
 #include <QUrl>
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -57,6 +60,10 @@ void printLine(const std::string& line) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Must be set before Qt starts, so it can't wait for QCommandLineParser.
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--software-ui") == 0) qputenv("QT_QUICK_BACKEND", "software");
+
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName("rgb_adder");
     QGuiApplication::setApplicationDisplayName("GPU RGB Adder");
@@ -69,7 +76,9 @@ int main(int argc, char** argv) {
     QCommandLineOption screenshotOpt("screenshot", "Save the window to a file (with --check-ui).", "file");
     QCommandLineOption offsetsOpt("offsets", "Values to add, e.g. 50,0,-50.", "R,G,B");
     QCommandLineOption sizeOpt("size", "Window size, e.g. 400x800.", "WxH");
-    parser.addOptions({backendOpt, selftestOpt, checkUiOpt, screenshotOpt, offsetsOpt, sizeOpt});
+    QCommandLineOption softwareUiOpt("software-ui", "Draw the window on the CPU.");
+    parser.addOptions({backendOpt, selftestOpt, checkUiOpt, screenshotOpt, offsetsOpt, sizeOpt,
+                       softwareUiOpt});
     parser.addPositionalArgument("image", "Image to open.");
     parser.process(app);
 

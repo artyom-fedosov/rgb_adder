@@ -4,7 +4,9 @@
 #   1. the GPU self-test inside the app, with each backend;
 #   2. the QML user interface (no QML warnings);
 #   3. screenshots of the app with an image open: android-screenshot-auto.png
-#      (backend chosen automatically) and android-screenshot-vulkan.png.
+#      (backend chosen automatically), android-screenshot-vulkan.png, and
+#      android-screenshot-software-ui.png (window drawn on the CPU, to tell
+#      the emulator's GPU emulation apart from problems in the app).
 #
 # Usage: packaging/android-test.sh rgb_adder-android.apk
 #
@@ -75,12 +77,13 @@ with open("test.ppm", "wb") as f:
 PY
 adb push test.ppm /data/local/tmp/test.ppm > /dev/null
 adb shell chmod 644 /data/local/tmp/test.ppm
-for backend in auto vulkan; do
+for variant in auto vulkan software-ui; do
     args="--offsets=120,-80,0 /data/local/tmp/test.ppm"
-    [ $backend != auto ] && args="--backend=$backend $args"
+    [ $variant = vulkan ] && args="--backend=vulkan $args"
+    [ $variant = software-ui ] && args="--software-ui $args"
     adb shell "am start -W -n $activity -e applicationArguments '$args'" > /dev/null
     sleep 8
-    adb exec-out screencap -p > android-screenshot-$backend.png
+    adb exec-out screencap -p > android-screenshot-$variant.png
     adb shell am force-stop "$pkg"
 done
 ls -l android-screenshot-*.png
