@@ -13,7 +13,7 @@ The GUI is Qt 6 on every platform. The GPU work uses each platform's native API:
 |          | OpenGL 4.3 (fallback) | `src/opengl/opengl_processor.cpp` | `shaders/add_rgb_gl.comp` (compiled at run time) |
 | FreeBSD  | Vulkan 1.3, OpenGL 4.3 fallback | same as Linux | same as Linux |
 | macOS    | Metal       | `src/metal/metal_processor.mm`    | `shaders/add_rgb.metal` (compiled at run time) |
-| Windows  | Direct3D 11 | `src/d3d11/d3d11_processor.cpp`   | `shaders/add_rgb.hlsl` (compiled at run time) |
+| Windows  | Direct3D 12 | `src/d3d12/d3d12_processor.cpp`   | `shaders/add_rgb.hlsl` (compiled at run time) |
 
 CMake compiles the backends for the platform. All of them implement the small
 `ImageProcessor` interface in `src/image_processor.h`, so the GUI code is
@@ -124,14 +124,33 @@ cmake --build build --config Debug
 C:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe build\Debug\rgb_adder.exe   # copies Qt DLLs next to the .exe
 .\build\Debug\rgb_adder.exe
 ```
-Direct3D 11 and its shader compiler come with Windows; nothing else to install.
-For the D3D debug layer (debug builds), enable *Settings → System → Optional
-features → Graphics Tools*. Without it the app just runs without the layer.
+Direct3D 12 and its shader compiler come with Windows 10/11; nothing else to
+install. Without a suitable GPU the app uses WARP, Microsoft's CPU
+implementation of D3D12. For the D3D12 debug layer (debug builds), enable
+*Settings → System → Optional features → Graphics Tools*; its messages are
+printed to the console as `[d3d12 debug]`. Without it the app just runs
+without the layer.
+
+### Self-test
+
+`rgb_adder_selftest` runs the shader through the backend the app would pick
+(or the one `RGB_ADDER_BACKEND` names) on generated images of several sizes,
+and compares every byte with a CPU calculation:
+
+```sh
+./build/rgb_adder_selftest                          # or: cd build && ctest
+RGB_ADDER_BACKEND=opengl ./build/rgb_adder_selftest
+```
+
+CI runs it on every platform. The CI machines have no GPU, so it tests the
+real backends on CPU implementations: Vulkan on Mesa's lavapipe, OpenGL on
+llvmpipe, Direct3D 12 on WARP, and Metal if the macOS runner offers it.
 
 ### All four at once: GitHub Actions
 
-`.github/workflows/build.yml` builds and packages the app on Linux, FreeBSD
-(in a VM), macOS and Windows on every push (see [Download](#download)).
+`.github/workflows/build.yml` builds, tests (see [Self-test](#self-test)) and
+packages the app on Linux, FreeBSD (in a VM), macOS and Windows on every push
+(see [Download](#download)).
 The packaging steps there are also the recipe for doing it by hand:
 `linuxdeploy` (AppImage), `macdeployqt` + `codesign` + `hdiutil` (.dmg),
 `windeployqt` (Windows).
@@ -142,35 +161,40 @@ The packaging steps there are also the recipe for doing it by hand:
 |------|------|
 | `src/image_processor.h` | The interface every GPU backend implements: `setImage()`, `apply()`. |
 | `src/image_processor.cpp` | Picks the backend at run time (fallback logic). |
-| `src/vulkan/`, `src/opengl/`, `src/metal/`, `src/d3d11/` | One backend each. No Qt in them, except that the OpenGL one uses Qt to create its context. |
+| `src/vulkan/`, `src/opengl/`, `src/metal/`, `src/d3d12/` | One backend each. No Qt in them, except that the OpenGL one uses Qt to create its context. |
 | `src/vulkan/vulkan_loader.*` | Loads `libvulkan` and every Vulkan function at run time. |
 | `shaders/add_rgb*` | The same shader in Vulkan GLSL, OpenGL GLSL, Metal Shading Language and HLSL. |
 | `src/mainwindow.*` | Qt window: buttons, input fields, before/after views. |
 | `src/main.cpp` | Creates the backend (`createImageProcessor()`) and the window. |
+| `src/selftest.cpp` | Command-line self-test of the GPU backends (see [Self-test](#self-test)). |
 | `cmake/embed_file.cmake` | Turns a shader file into a C++ byte array. |
 
-## Vulkan vs OpenGL vs Metal vs Direct3D 11
+## Vulkan vs Direct3D 12 vs Metal vs OpenGL
 
 The four backends do the same work in the same order, so they're easy to
-compare side by side. The big difference is how much the API does for you:
+compare side by side. Vulkan and Direct3D 12 are both *explicit* APIs and map
+almost one to one; Metal and OpenGL do much more for you:
 
-| Step | Vulkan | OpenGL | Metal | Direct3D 11 |
-|------|--------|--------|-------|-------------|
-| Get the GPU | instance → physical device → logical device | a context, made current on the thread | `MTLCreateSystemDefaultDevice()` | `D3D11CreateDevice()` |
-| Shader | SPIR-V, pipeline + layouts | GLSL source → program | `newLibraryWithSource` → pipeline state | `D3DCompile` → compute shader |
-| Bind resources | descriptor set layout, pool, set | `glBindImageTexture` | `setTexture:atIndex:` | `CSSetShaderResources`, `CSSetUnorderedAccessViews` |
-| Small parameters | push constants | `glUniform4i` | `setBytes:` | constant buffer |
-| Memory | you pick memory types and allocate | driver | storage mode per resource | usage flag per resource |
-| Upload | staging buffer + copy + 2 barriers | `glTexSubImage2D` | staging buffer + blit | initial data at creation |
-| Ordering / sync | **you** write barriers + layouts | automatic, except `glMemoryBarrier` after image stores | automatic | automatic |
-| Wait for the GPU | fence | `glGetTexImage` blocks | `waitUntilCompleted` | `Map()` blocks |
-| Lines of backend code | ~530 + ~170 loader | ~270 | ~175 | ~265 |
+| Step | Vulkan | Direct3D 12 | Metal | OpenGL |
+|------|--------|-------------|-------|--------|
+| Get the GPU | instance → physical device → logical device | DXGI factory → adapter → `D3D12CreateDevice` | `MTLCreateSystemDefaultDevice()` | a context, made current on the thread |
+| Record work | command pool + command buffer | command allocator + command list | command buffer + encoders | calls run immediately |
+| Shader interface | descriptor set layout + pipeline layout | root signature | indices in the shader | uniform locations, image units |
+| Shader | SPIR-V → pipeline | DXBC (HLSL) → pipeline state | MSL source → pipeline state | GLSL source → program |
+| Bind resources | descriptor pool + set | descriptor heap + table | `setTexture:atIndex:` | `glBindImageTexture` |
+| Small parameters | push constants | root constants | `setBytes:` | `glUniform4i` |
+| Memory | you pick memory types and allocate | heap type per resource (DEFAULT, UPLOAD, READBACK) | storage mode per resource | driver |
+| Upload | staging buffer + copy | upload buffer + copy (rows padded to 256 bytes) | staging buffer + blit | `glTexSubImage2D` |
+| Ordering / sync | **you**: barriers + image layouts | **you**: resource-state barriers | automatic | automatic, except `glMemoryBarrier` after image stores |
+| Wait for the GPU | fence | fence + Windows event | `waitUntilCompleted` | `glGetTexImage` blocks |
+| Validation | validation layer | debug layer | Metal API validation (Xcode) | debug context |
+| Lines of backend code | ~530 + ~170 loader | ~510 | ~175 | ~270 |
 
-Vulkan (and Direct3D 12, Metal's lower-level options) makes you state
-everything, so the driver has less guessing to do. OpenGL, Metal and D3D11
-track resource usage themselves and insert the waits. OpenGL's one exception
-is a good small example of why barriers exist: writes made with `imageStore()`
-aren't tracked, so `glMemoryBarrier()` must announce who reads them next.
+Explicit APIs make you state everything, so the driver has less guessing to
+do. Metal and OpenGL track resource usage themselves and insert the waits.
+OpenGL's one exception is a good small example of why barriers exist: writes
+made with `imageStore()` aren't tracked, so `glMemoryBarrier()` must announce
+who reads them next.
 
 ## What happens on the GPU (Vulkan backend)
 
@@ -237,9 +261,9 @@ VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true ./build/rgb_adder
    image with a graphics pipeline (vertex + fragment shader). Qt's
    `QVulkanWindow` can create the surface for you. This is the next big step:
    the graphics half of Vulkan.
-5. **A Direct3D 12 backend** next to the D3D11 one: D3D12 is explicit like
-   Vulkan (command lists, descriptor heaps, resource barriers, fences), so
-   it maps almost line by line onto `vulkan_processor.cpp`.
+5. **Compare Vulkan and D3D12 side by side**: `vulkan_processor.cpp` and
+   `d3d12_processor.cpp` do the same steps in the same order; the comment at
+   the top of the D3D12 file lists which object corresponds to which.
 
 ## License
 

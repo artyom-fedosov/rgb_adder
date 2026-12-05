@@ -5,7 +5,7 @@
 //   Linux, FreeBSD -> src/vulkan/  (Vulkan 1.3), falling back to
 //                     src/opengl/  (OpenGL 4.3)
 //   macOS          -> src/metal/   (Metal)
-//   Windows        -> src/d3d11/   (Direct3D 11)
+//   Windows        -> src/d3d12/   (Direct3D 12)
 //
 // Each backend implements the same two steps:
 //   setImage(): upload the original pixels to a GPU texture (once per file)
@@ -38,7 +38,7 @@ public:
 // returns the first one that works on a real GPU. If every working backend
 // runs on the CPU, returns the first of those.
 //
-// The environment variable RGB_ADDER_BACKEND (vulkan, opengl, metal, d3d11)
+// The environment variable RGB_ADDER_BACKEND (vulkan, opengl, metal, d3d12)
 // forces one backend, e.g. to test the OpenGL path on a Vulkan machine.
 //
 // `log`, if given, receives a human-readable account of what was tried.

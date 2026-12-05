@@ -13,7 +13,7 @@ if(NOT isMultiConfig AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Gui)
 
 # ---------------------------------------------------------------------------
 # Pick the GPU backends for this platform
@@ -23,7 +23,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 if(APPLE)
     set(GPU_BACKENDS Metal)
 elseif(WIN32)
-    set(GPU_BACKENDS D3D11)
+    set(GPU_BACKENDS D3D12)
 elseif(UNIX)  # Linux, FreeBSD and other Unix-like systems
     option(RGB_ADDER_VULKAN "Build the Vulkan backend" ON)
     option(RGB_ADDER_OPENGL "Build the OpenGL fallback backend" ON)
@@ -60,13 +60,12 @@ function(embed_file input output symbol)
         COMMENT "Embedding ${input}")
 endfunction()
 
+# The GPU code (backend selection + backends) is a library shared by the app
+# and the command-line self-test.
 set(SOURCES
-    src/main.cpp
     src/image_processor.cpp
-    src/image_processor.h
-    src/mainwindow.cpp
-    src/mainwindow.h)
-set(LIBS Qt6::Widgets)
+    src/image_processor.h)
+set(LIBS Qt6::Gui)
 set(DEFINES "")
 
 if("Vulkan" IN_LIST GPU_BACKENDS)
@@ -117,32 +116,49 @@ if("Metal" IN_LIST GPU_BACKENDS)
     list(APPEND DEFINES RGB_ADDER_HAVE_METAL)
 endif()
 
-if("D3D11" IN_LIST GPU_BACKENDS)
+if("D3D12" IN_LIST GPU_BACKENDS)
     # HLSL source is embedded and compiled at run time by D3DCompiler.
     embed_file(${CMAKE_CURRENT_SOURCE_DIR}/shaders/add_rgb.hlsl
                ${GENERATED_DIR}/add_rgb_hlsl.h add_rgb_hlsl)
     list(APPEND SOURCES
-        src/d3d11/d3d11_processor.cpp
+        src/d3d12/d3d12_processor.cpp
         ${GENERATED_DIR}/add_rgb_hlsl.h)
-    list(APPEND LIBS d3d11 dxgi d3dcompiler)
-    list(APPEND DEFINES RGB_ADDER_HAVE_D3D11)
+    list(APPEND LIBS d3d12 dxgi d3dcompiler)
+    list(APPEND DEFINES RGB_ADDER_HAVE_D3D12)
 endif()
 
-# WIN32 = GUI app without a console window on Windows;
+if(MSVC)
+    set(WARNING_FLAGS /W4 /utf-8)
+else()
+    set(WARNING_FLAGS -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
+add_library(gpu_backends STATIC ${SOURCES})
+target_include_directories(gpu_backends PUBLIC src PRIVATE ${GENERATED_DIR})
+target_link_libraries(gpu_backends PUBLIC ${LIBS})
+target_compile_definitions(gpu_backends PRIVATE ${DEFINES})
+target_compile_options(gpu_backends PRIVATE ${WARNING_FLAGS})
+
+# The app. WIN32 = GUI app without a console window on Windows;
 # MACOSX_BUNDLE = build a proper .app bundle on macOS.
-add_executable(rgb_adder WIN32 MACOSX_BUNDLE ${SOURCES})
-target_include_directories(rgb_adder PRIVATE src ${GENERATED_DIR})
-target_link_libraries(rgb_adder PRIVATE ${LIBS})
-target_compile_definitions(rgb_adder PRIVATE ${DEFINES})
+add_executable(rgb_adder WIN32 MACOSX_BUNDLE
+    src/main.cpp
+    src/mainwindow.cpp
+    src/mainwindow.h)
+target_link_libraries(rgb_adder PRIVATE gpu_backends Qt6::Widgets)
+target_compile_options(rgb_adder PRIVATE ${WARNING_FLAGS})
 set_target_properties(rgb_adder PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER org.example.rgb_adder
     MACOSX_BUNDLE_BUNDLE_NAME "RGB Adder")
 
-if(MSVC)
-    target_compile_options(rgb_adder PRIVATE /W4 /utf-8)
-else()
-    target_compile_options(rgb_adder PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-endif()
+# Command-line self-test: runs the shader through the chosen backend and
+# compares every byte with the CPU. Run it with `ctest` or directly.
+add_executable(rgb_adder_selftest src/selftest.cpp)
+target_link_libraries(rgb_adder_selftest PRIVATE gpu_backends Qt6::Gui)
+target_compile_options(rgb_adder_selftest PRIVATE ${WARNING_FLAGS})
+enable_testing()
+add_test(NAME gpu_selftest COMMAND rgb_adder_selftest)
+set_tests_properties(gpu_selftest PROPERTIES SKIP_RETURN_CODE 77)
 
 # ---------------------------------------------------------------------------
 # Installation (used by the packaging steps in .github/workflows/build.yml)

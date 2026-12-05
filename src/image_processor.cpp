@@ -20,8 +20,8 @@ std::unique_ptr<ImageProcessor> createOpenGLProcessor();
 #ifdef RGB_ADDER_HAVE_METAL
 std::unique_ptr<ImageProcessor> createMetalProcessor();
 #endif
-#ifdef RGB_ADDER_HAVE_D3D11
-std::unique_ptr<ImageProcessor> createD3D11Processor();
+#ifdef RGB_ADDER_HAVE_D3D12
+std::unique_ptr<ImageProcessor> createD3D12Processor();
 #endif
 
 namespace {
@@ -43,8 +43,8 @@ const std::vector<Backend>& backends() {
 #ifdef RGB_ADDER_HAVE_METAL
         {"metal", createMetalProcessor},
 #endif
-#ifdef RGB_ADDER_HAVE_D3D11
-        {"d3d11", createD3D11Processor},
+#ifdef RGB_ADDER_HAVE_D3D12
+        {"d3d12", createD3D12Processor},
 #endif
     };
     return list;

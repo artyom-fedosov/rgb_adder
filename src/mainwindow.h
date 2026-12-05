@@ -47,7 +47,7 @@ private slots:
     void process();   // run the GPU compute shader with the current values
 
 private:
-    std::unique_ptr<ImageProcessor> gpu_;  // Vulkan, Metal or Direct3D 11
+    std::unique_ptr<ImageProcessor> gpu_;  // Vulkan, OpenGL, Metal or Direct3D 12
     QImage original_;   // RGBA8888
     QImage result_;     // RGBA8888, filled by the GPU
 

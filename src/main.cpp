@@ -8,10 +8,10 @@
 //       Linux, FreeBSD: src/vulkan/  + shaders/add_rgb.comp  (GLSL -> SPIR-V)
 //                       or src/opengl/ + shaders/add_rgb_gl.comp (fallback)
 //       macOS:          src/metal/   + shaders/add_rgb.metal (Metal Shading Language)
-//       Windows:        src/d3d11/   + shaders/add_rgb.hlsl  (HLSL)
+//       Windows:        src/d3d12/   + shaders/add_rgb.hlsl  (HLSL)
 //
 // Usage: rgb_adder [image]
-// Set RGB_ADDER_BACKEND=vulkan|opengl|metal|d3d11 to force a backend.
+// Set RGB_ADDER_BACKEND=vulkan|opengl|metal|d3d12 to force a backend.
 
 #include <QApplication>
 #include <QMessageBox>

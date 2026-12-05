@@ -21,12 +21,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build qt6-base-dev qt6-wayland \
-            libqt6opengl6-dev libgl-dev libvulkan-dev glslc qmake6
+            libqt6opengl6-dev libgl-dev libvulkan-dev glslc qmake6 \
+            mesa-vulkan-drivers libgl1-mesa-dri xvfb  # CPU Vulkan/OpenGL + virtual X server for tests
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
           cmake --build build
           DESTDIR=AppDir cmake --install build
+      - name: Test (Vulkan on lavapipe, OpenGL on llvmpipe)
+        # The runner has no GPU: Mesa's CPU drivers run the real shaders.
+        run: |
+          RGB_ADDER_BACKEND=vulkan QT_QPA_PLATFORM=offscreen ./build/rgb_adder_selftest
+          RGB_ADDER_BACKEND=opengl xvfb-run -a env QT_QPA_PLATFORM=xcb ./build/rgb_adder_selftest
       - name: Package AppImage
         # linuxdeploy copies the Qt libraries and plugins the app uses into
         # AppDir and turns it into one executable file. System libraries that
@@ -99,6 +105,14 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           cmake --build build
+      - name: Test (Metal)
+        # Skipped (exit code 77) if the runner's virtual Mac has no Metal device.
+        run: |
+          set +e
+          QT_QPA_PLATFORM=offscreen ./build/rgb_adder_selftest
+          code=$?
+          if [ $code -eq 77 ]; then echo "::warning::No Metal device on this runner; self-test skipped"; exit 0; fi
+          exit $code
       - name: Package .dmg
         run: |
           # Copy the Qt frameworks and plugins into rgb_adder.app.
@@ -114,7 +128,7 @@ jobs:
           path: rgb_adder-macos.dmg
           if-no-files-found: error
 
-  windows:  # Direct3D 11 -> folder with .exe + DLLs
+  windows:  # Direct3D 12 -> folder with .exe + DLLs
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +140,12 @@ jobs:
         run: |
           cmake -S . -B build
           cmake --build build --config Release
+      - name: Test (Direct3D 12 on WARP)
+        # The runner has no GPU, so the backend falls back to WARP,
+        # Microsoft's CPU implementation of D3D12.
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: build/Release/rgb_adder_selftest.exe
       - name: Package
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null

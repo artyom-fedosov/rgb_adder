@@ -1,11 +1,12 @@
-// HLSL version of add_rgb.comp (used on Windows with Direct3D 11, shader model 5.0).
+// HLSL version of add_rgb.comp (used on Windows with Direct3D 12, shader model 5.1).
 // Adds (R, G, B) offsets to every pixel, clamping each channel to 0..255.
 //
 // GLSL (Vulkan)                          HLSL (Direct3D)
 // layout(local_size_x=16, ...)           [numthreads(16, 16, 1)]
 // layout(binding=0) readonly uimage2D    Texture2D<uint4>   : register(t0)
 // layout(binding=1) writeonly uimage2D   RWTexture2D<uint4> : register(u0)
-// push_constant block                    cbuffer            : register(b0)
+// push_constant block                    cbuffer            : register(b0),
+//                                        filled from root constants
 // gl_GlobalInvocationID                  SV_DispatchThreadID
 
 cbuffer Params : register(b0) {
