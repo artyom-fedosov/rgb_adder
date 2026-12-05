@@ -30,6 +30,13 @@
 #include <QOpenGLExtraFunctions>
 #include <QSurfaceFormat>
 
+#ifdef Q_OS_ANDROID
+// Qt for Android includes only the OpenGL ES 2.0 header; the ES 3.1 one adds
+// the constants used here (compute shaders, integer textures, image units).
+// Khronos headers guard each version's part, so the two can be combined.
+#include <GLES3/gl31.h>
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
