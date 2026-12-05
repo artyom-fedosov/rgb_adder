@@ -272,7 +272,7 @@ jobs:
         if: always()
         with:
           name: android-emulator-screenshot
-          path: android-screenshot.png
+          path: android-screenshot-*.png
           if-no-files-found: ignore
 
   release:  # only for tags like v1.0.0

@@ -45,7 +45,9 @@ namespace {
 // nowhere), with a prefix that packaging/android-test.sh looks for.
 void printLine(const std::string& line) {
 #ifdef Q_OS_ANDROID
-    qInfo().noquote() << "RGBTEST" << QString::fromStdString(line);
+    // Every line gets the prefix (logcat splits multi-line messages).
+    for (const QString& part : QString::fromStdString(line).split('\n'))
+        qInfo().noquote() << "RGBTEST" << part;
 #else
     std::printf("%s\n", line.c_str());
     std::fflush(stdout);
@@ -127,6 +129,7 @@ int main(int argc, char** argv) {
             if (window && parser.isSet(screenshotOpt))
                 window->grabWindow().save(parser.value(screenshotOpt));
             const int code = qmlWarnings == 0 ? 0 : 1;
+            printLine(controller.gpuLog().trimmed().toStdString());
             printLine("check-ui: " + controller.gpuInfo().toStdString() + ", " +
                       std::to_string(qmlWarnings) + " QML warning(s)");
             printLine("exit code " + std::to_string(code));

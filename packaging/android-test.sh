@@ -3,7 +3,8 @@
 # Android emulator, see .github/workflows/build.yml):
 #   1. the GPU self-test inside the app, with each backend;
 #   2. the QML user interface (no QML warnings);
-#   3. a screenshot of the app with an image open (android-screenshot.png).
+#   3. screenshots of the app with an image open: android-screenshot-auto.png
+#      (backend chosen automatically) and android-screenshot-vulkan.png.
 #
 # Usage: packaging/android-test.sh rgb_adder-android.apk
 #
@@ -24,10 +25,19 @@ echo "Activity: $activity"
 run_app() {
     adb logcat -c
     adb shell "am start -W -n $activity -e applicationArguments '$1'" > /dev/null
+    finished=no
     for _ in $(seq 1 90); do
-        adb logcat -d | grep -q "RGBTEST exit code" && break
+        if adb logcat -d | grep -q "RGBTEST exit code"; then finished=yes; break; fi
         sleep 1
     done
+    if [ $finished = no ]; then
+        # Hung: show where each thread of the app is stuck.
+        pid=$(adb shell pidof "$pkg" | tr -d '\r')
+        echo "--- app did not finish; native stacks of process ${pid:-?}:"
+        [ -n "$pid" ] && adb shell debuggerd -b "$pid" | grep -E '^"|#0[0-9] ' | head -n 150
+        echo "--- app's own log:"
+        [ -n "$pid" ] && adb logcat -d --pid="$pid" | tail -n 60
+    fi
     adb logcat -d | grep "RGBTEST" | sed 's/.*RGBTEST //'
     code=$(adb logcat -d | grep -o "RGBTEST exit code [0-9]*" | grep -o "[0-9]*$" | tail -n 1)
     adb logcat -d | grep -E "qml|QML" | grep -iE "warning|error" | head -n 20
@@ -55,7 +65,7 @@ echo "=== User interface"
 run_app "--check-ui"
 check "UI check" no
 
-echo "=== Screenshot"
+echo "=== Screenshots"
 # A test image the app can read (files in /data/local/tmp are readable by apps).
 python3 - <<'PY'
 W, H = 800, 500
@@ -65,10 +75,14 @@ with open("test.ppm", "wb") as f:
 PY
 adb push test.ppm /data/local/tmp/test.ppm > /dev/null
 adb shell chmod 644 /data/local/tmp/test.ppm
-adb shell "am start -W -n $activity -e applicationArguments '--offsets=120,-80,0 /data/local/tmp/test.ppm'" > /dev/null
-sleep 8
-adb exec-out screencap -p > android-screenshot.png
-adb shell am force-stop "$pkg"
-ls -l android-screenshot.png
+for backend in auto vulkan; do
+    args="--offsets=120,-80,0 /data/local/tmp/test.ppm"
+    [ $backend != auto ] && args="--backend=$backend $args"
+    adb shell "am start -W -n $activity -e applicationArguments '$args'" > /dev/null
+    sleep 8
+    adb exec-out screencap -p > android-screenshot-$backend.png
+    adb shell am force-stop "$pkg"
+done
+ls -l android-screenshot-*.png
 
 exit $failed
